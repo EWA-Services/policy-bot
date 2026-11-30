@@ -42,7 +42,7 @@ func TestReconcileReviewRequestsDoesNotRequestCurrentHeadReviewer(t *testing.T) 
 	client, requests := newReviewerRequestClient(t)
 
 	ec := newReviewerEvalContext(client, prctx)
-	err := ec.reconcileReviewRequests(context.Background(), reviewer.Selection{Users: []string{"late-approver"}})
+	err := ec.reconcileReviewRequests(context.Background(), fixedSelection(reviewer.Selection{Users: []string{"late-approver"}}))
 
 	require.NoError(t, err)
 	assert.Empty(t, requests.all())
@@ -54,10 +54,10 @@ func TestReconcileReviewRequestsPostsMissingReviewers(t *testing.T) {
 	client, requests := newReviewerRequestClient(t, http.StatusCreated)
 
 	ec := newReviewerEvalContext(client, prctx)
-	err := ec.reconcileReviewRequests(context.Background(), reviewer.Selection{
+	err := ec.reconcileReviewRequests(context.Background(), fixedSelection(reviewer.Selection{
 		Users: []string{"zoe", "amy", "amy"},
 		Teams: []string{"beta", "alpha", "alpha"},
-	})
+	}))
 
 	require.NoError(t, err)
 	assert.Equal(t, []recordedReviewerRequest{{
@@ -99,7 +99,7 @@ func TestReconcileReviewRequestsUsesCoordinatorLedgerAcrossEvaluations(t *testin
 
 			first := newReviewerEvalContext(client, newReviewerBlockerContext(nil))
 			first.ReviewerRequests = coordinator
-			firstError := first.reconcileReviewRequests(context.Background(), selection)
+			firstError := first.reconcileReviewRequests(context.Background(), fixedSelection(selection))
 			if test.firstHasError {
 				require.Error(t, firstError)
 			} else {
@@ -108,7 +108,7 @@ func TestReconcileReviewRequestsUsesCoordinatorLedgerAcrossEvaluations(t *testin
 
 			second := newReviewerEvalContext(client, newReviewerBlockerContext(nil))
 			second.ReviewerRequests = coordinator
-			require.NoError(t, second.reconcileReviewRequests(context.Background(), selection))
+			require.NoError(t, second.reconcileReviewRequests(context.Background(), fixedSelection(selection)))
 
 			assert.Len(t, requests.all(), test.expectedRequests)
 		})
@@ -124,11 +124,11 @@ func TestReconcileReviewRequestsRetainsAttemptAfterTransportFailure(t *testing.T
 
 	first := newReviewerEvalContext(client, newReviewerBlockerContext(nil))
 	first.ReviewerRequests = coordinator
-	require.Error(t, first.reconcileReviewRequests(context.Background(), selection))
+	require.Error(t, first.reconcileReviewRequests(context.Background(), fixedSelection(selection)))
 
 	second := newReviewerEvalContext(client, newReviewerBlockerContext(nil))
 	second.ReviewerRequests = coordinator
-	require.NoError(t, second.reconcileReviewRequests(context.Background(), selection))
+	require.NoError(t, second.reconcileReviewRequests(context.Background(), fixedSelection(selection)))
 
 	assert.Equal(t, 1, transport.calls)
 }
@@ -150,11 +150,11 @@ func TestReconcileReviewRequestsRetainsAttemptAfterSuccessfulResponseDecodeFailu
 
 	first := newReviewerEvalContext(client, newReviewerBlockerContext(nil))
 	first.ReviewerRequests = coordinator
-	require.Error(t, first.reconcileReviewRequests(context.Background(), selection))
+	require.Error(t, first.reconcileReviewRequests(context.Background(), fixedSelection(selection)))
 
 	second := newReviewerEvalContext(client, newReviewerBlockerContext(nil))
 	second.ReviewerRequests = coordinator
-	require.NoError(t, second.reconcileReviewRequests(context.Background(), selection))
+	require.NoError(t, second.reconcileReviewRequests(context.Background(), fixedSelection(selection)))
 
 	assert.Equal(t, 1, requestCount)
 }
@@ -164,7 +164,7 @@ func TestReconcileReviewRequestsReturnsRequestError(t *testing.T) {
 	client, requests := newReviewerRequestClient(t, http.StatusUnprocessableEntity)
 
 	ec := newReviewerEvalContext(client, prctx)
-	err := ec.reconcileReviewRequests(context.Background(), reviewer.Selection{Users: []string{"amy"}})
+	err := ec.reconcileReviewRequests(context.Background(), fixedSelection(reviewer.Selection{Users: []string{"amy"}}))
 
 	var githubError *github.ErrorResponse
 	require.ErrorAs(t, err, &githubError)
@@ -179,7 +179,7 @@ func TestReconcileReviewRequestsFailsClosedOnInitialReadError(t *testing.T) {
 	client, requests := newReviewerRequestClient(t, http.StatusCreated)
 
 	ec := newReviewerEvalContext(client, prctx)
-	err := ec.reconcileReviewRequests(context.Background(), reviewer.Selection{Users: []string{"amy"}})
+	err := ec.reconcileReviewRequests(context.Background(), fixedSelection(reviewer.Selection{Users: []string{"amy"}}))
 
 	assert.ErrorIs(t, err, blockersError)
 	assert.Empty(t, requests.all())
@@ -248,10 +248,200 @@ func TestRequestReviewsDoesNotDriftWhenEarlierRuleCompletes(t *testing.T) {
 	}
 }
 
+const (
+	testAppName       = "finn-policy-bot"
+	landingRuleName   = "frontend approver approval"
+	landingSeededPick = "avinashv-finn"
+	landingNextPick   = "poom"
+)
+
+// newLandingContext mirrors FINN-Landing-App#53: author maksimb-finn, four
+// other eligible approvers, and the PR creation time that seeds the pick.
+func newLandingContext(results ...reviewerBlockerResult) *reviewerBlockerContext {
+	prctx := newReviewerBlockerResultContext(results...)
+	prctx.OwnerValue = "EWA-Services"
+	prctx.RepoValue = "FINN-Landing-App"
+	prctx.NumberValue = 53
+	prctx.AuthorValue = "maksimb-finn"
+	prctx.CreatedAtValue = time.Date(2026, 11, 27, 10, 4, 13, 0, time.UTC)
+	prctx.CollaboratorsValue = []*pull.Collaborator{
+		{Name: "AymenSakouhi"}, {Name: "avinashv-finn"}, {Name: "jai"}, {Name: "maksimb-finn"}, {Name: "poom"},
+	}
+	return prctx
+}
+
+func landingPendingResult() common.Result {
+	return common.Result{
+		Name:   "policy",
+		Status: common.StatusPending,
+		Children: []*common.Result{{
+			Name:     landingRuleName,
+			Status:   common.StatusPending,
+			Requires: common.RequiresResult{Count: 1},
+			ReviewRequestRule: &common.ReviewRequestRule{
+				Users:          []string{"jai", "poom", "maksimb-finn", "AymenSakouhi", "avinashv-finn"},
+				RequestedCount: 1,
+				Mode:           common.RequestModeRandomUsers,
+			},
+		}},
+	}
+}
+
+func userBlockers(names ...string) []*pull.Reviewer {
+	reviewers := make([]*pull.Reviewer, 0, len(names))
+	for _, name := range names {
+		reviewers = append(reviewers, &pull.Reviewer{Type: pull.ReviewerUser, Name: name})
+	}
+	return reviewers
+}
+
+func requestedUsers(requests []recordedReviewerRequest) []string {
+	var users []string
+	for _, request := range requests {
+		users = append(users, request.Body.Reviewers...)
+	}
+	return users
+}
+
+func TestRequestReviewsForResultRequestsOnceOnReviewAndCommentTriggers(t *testing.T) {
+	for name, trigger := range map[string]common.Trigger{
+		"review":  common.TriggerReview,
+		"comment": common.TriggerComment,
+	} {
+		t.Run(name, func(t *testing.T) {
+			prctx := newLandingContext(
+				reviewerBlockerResult{},
+				reviewerBlockerResult{blockers: userBlockers(landingSeededPick), requestedByApp: []string{landingSeededPick}},
+			)
+			client, requests := newReviewerRequestClient(t, http.StatusCreated)
+
+			first := newReviewerEvalContext(client, prctx)
+			require.NoError(t, first.requestReviewsForResult(context.Background(), trigger, landingPendingResult()))
+			assert.Equal(t, []string{landingSeededPick}, requestedUsers(requests.all()))
+
+			// A second replica has no in-memory lease, so only GitHub state prevents a repeat.
+			second := newReviewerEvalContext(client, prctx)
+			require.NoError(t, second.requestReviewsForResult(context.Background(), trigger, landingPendingResult()))
+			assert.Len(t, requests.all(), 1)
+			assert.Equal(t, []string{testAppName + "[bot]", testAppName + "[bot]"}, prctx.appLogins)
+		})
+	}
+}
+
+func TestRequestReviewsRequestsNextCandidateWhenSeededPickIsBlocked(t *testing.T) {
+	tests := map[string]reviewerBlockerResult{
+		// FINN-Landing-App#53: Argus requested the seeded pick for the author.
+		"seeded pick requested by another actor": {
+			blockers: userBlockers(landingSeededPick, landingSeededPick),
+		},
+		// The seeded pick was requested and then removed, whether it was added
+		// from the sidebar or by PolicyBot, so it is not an app request.
+		"seeded pick request removed": {
+			blockers: userBlockers(landingSeededPick, landingSeededPick),
+		},
+	}
+	for name, blockers := range tests {
+		t.Run(name, func(t *testing.T) {
+			unblocked := newLandingContext(reviewerBlockerResult{})
+			client, requests := newReviewerRequestClient(t, http.StatusCreated, http.StatusCreated)
+			require.NoError(t, newReviewerEvalContext(client, unblocked).requestReviewsForResult(
+				context.Background(), common.TriggerCommit, landingPendingResult()))
+			require.Equal(t, []string{landingSeededPick}, requestedUsers(requests.all()), "seeded pick changed; fixture no longer mirrors #53")
+
+			client, requests = newReviewerRequestClient(t, http.StatusCreated)
+			prctx := newLandingContext(blockers)
+			require.NoError(t, newReviewerEvalContext(client, prctx).requestReviewsForResult(
+				context.Background(), common.TriggerCommit, landingPendingResult()))
+			assert.Equal(t, []string{landingNextPick}, requestedUsers(requests.all()))
+		})
+	}
+}
+
+func TestRequestReviewsDoesNotFanOutAcrossEvaluations(t *testing.T) {
+	afterAppRequest := map[string]reviewerBlockerResult{
+		// Pending, or answered by a comment review: the app request still counts.
+		"app request outstanding": {
+			blockers:       userBlockers(landingSeededPick, landingSeededPick),
+			requestedByApp: []string{landingSeededPick},
+		},
+		"author also requested another reviewer": {
+			blockers:       userBlockers(landingSeededPick, landingSeededPick, "jai", "jai"),
+			requestedByApp: []string{landingSeededPick},
+		},
+	}
+	triggers := []common.Trigger{
+		common.TriggerCommit,
+		common.TriggerPullRequest,
+		common.TriggerLabel,
+		common.TriggerStatus,
+		common.TriggerReview,
+		common.TriggerComment,
+	}
+	for name, state := range afterAppRequest {
+		t.Run(name, func(t *testing.T) {
+			client, requests := newReviewerRequestClient(t)
+			for _, trigger := range triggers {
+				prctx := newLandingContext(state)
+				ec := newReviewerEvalContext(client, prctx)
+				require.NoError(t, ec.requestReviewsForResult(context.Background(), trigger, landingPendingResult()))
+				assert.Equal(t, 1, prctx.calls)
+			}
+			assert.Empty(t, requests.all())
+		})
+	}
+}
+
+func TestEvaluateRequestsReviewerWhenPullRequestJoinsStack(t *testing.T) {
+	config := parseConfig(t, `
+policy:
+  approval:
+    - frontend approver approval
+approval_rules:
+  - name: frontend approver approval
+    if:
+      targets_branch:
+        pattern: ^(main|master|develop)$
+    options:
+      request_review:
+        enabled: true
+        mode: random-users
+        count: 1
+    requires:
+      count: 1
+      users: [jai, poom, maksimb-finn, AymenSakouhi, avinashv-finn]
+`)
+	prctx := newLandingContext(reviewerBlockerResult{})
+	prctx.StateValue = "open"
+	prctx.HeadSHAValue = "52e874d"
+	prctx.BranchHeadName = "codex/feat/fe-2749"
+	prctx.BranchBaseName = "codex/feat/fe-2748-rates"
+	client, requests := newReviewerRequestClient(t, http.StatusCreated)
+
+	ec := newReviewerEvalContext(client, prctx)
+	ec.Options = &PullEvaluationOptions{StatusCheckContext: "policy-bot"}
+	ec.Config = FetchedConfig{Config: config, Source: "EWA-Services/FINN-Landing-App@main", Path: ".policy.yml"}
+	ec.SkipPostStatus = true
+
+	opened, ok := pullRequestTrigger("opened")
+	require.True(t, ok)
+	require.NoError(t, ec.Evaluate(context.Background(), opened))
+	assert.Empty(t, requests.all(), "the rule does not apply while the PR targets another branch")
+	assert.Equal(t, 0, prctx.calls)
+
+	prctx.BranchBaseName = "main"
+	stacked, ok := pullRequestTrigger("stacked")
+	require.True(t, ok)
+	require.NoError(t, ec.Evaluate(context.Background(), stacked))
+	require.NotNil(t, ec.Status)
+	assert.Equal(t, "pending", ec.Status.GetState())
+	assert.Equal(t, []string{landingSeededPick}, requestedUsers(requests.all()))
+}
+
 type reviewerBlockerContext struct {
 	*pulltest.Context
-	results []reviewerBlockerResult
-	calls   int
+	results   []reviewerBlockerResult
+	calls     int
+	appLogins []string
 }
 
 func newReviewerEvalContext(client *github.Client, prctx pull.Context) *EvalContext {
@@ -259,12 +449,20 @@ func newReviewerEvalContext(client *github.Client, prctx pull.Context) *EvalCont
 		Client:           client,
 		PullContext:      prctx,
 		ReviewerRequests: NewReviewerRequestCoordinator(),
+		AppName:          testAppName,
 	}
 }
 
 type reviewerBlockerResult struct {
-	blockers []*pull.Reviewer
-	err      error
+	blockers       []*pull.Reviewer
+	requestedByApp []string
+	err            error
+}
+
+func fixedSelection(selection reviewer.Selection) reviewerSelector {
+	return func(pull.ReviewerBlockers) (reviewer.Selection, error) {
+		return selection, nil
+	}
 }
 
 func newReviewerBlockerContext(blockerSets ...[]*pull.Reviewer) *reviewerBlockerContext {
@@ -279,13 +477,14 @@ func newReviewerBlockerResultContext(results ...reviewerBlockerResult) *reviewer
 	return &reviewerBlockerContext{Context: &pulltest.Context{}, results: results}
 }
 
-func (c *reviewerBlockerContext) ReviewerAssignmentBlockers() ([]*pull.Reviewer, error) {
+func (c *reviewerBlockerContext) ReviewerAssignmentBlockers(appLogin string) (pull.ReviewerBlockers, error) {
+	c.appLogins = append(c.appLogins, appLogin)
 	if c.calls >= len(c.results) {
-		return nil, stderrors.New("unexpected reviewer blocker read")
+		return pull.ReviewerBlockers{}, stderrors.New("unexpected reviewer blocker read")
 	}
 	result := c.results[c.calls]
 	c.calls++
-	return result.blockers, result.err
+	return pull.ReviewerBlockers{Blocked: result.blockers, RequestedByApp: result.requestedByApp}, result.err
 }
 
 type recordedReviewerRequest struct {

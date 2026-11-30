@@ -66,7 +66,7 @@ type Context struct {
 	CollaboratorsValue []*pull.Collaborator
 	CollaboratorsError error
 
-	ReviewerAssignmentBlockersValue []*pull.Reviewer
+	ReviewerAssignmentBlockersValue pull.ReviewerBlockers
 	ReviewerAssignmentBlockersError error
 
 	LatestStatusesValue map[string]string
@@ -247,7 +247,7 @@ func (c *Context) Reviews() ([]*pull.Review, error) {
 	return c.ReviewsValue, c.ReviewsError
 }
 
-func (c *Context) ReviewerAssignmentBlockers() ([]*pull.Reviewer, error) {
+func (c *Context) ReviewerAssignmentBlockers(string) (pull.ReviewerBlockers, error) {
 	return c.ReviewerAssignmentBlockersValue, c.ReviewerAssignmentBlockersError
 }
 

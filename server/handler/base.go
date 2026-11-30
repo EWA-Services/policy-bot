@@ -92,6 +92,7 @@ func (b *Base) NewEvalContext(ctx context.Context, installationID int64, loc pul
 		PullContext:      prctx,
 		Config:           fetchedConfig,
 		ReviewerRequests: b.ReviewerRequests,
+		AppName:          b.AppName,
 	}, nil
 }
 

@@ -111,8 +111,10 @@ type Context interface {
 	Reviews() ([]*Review, error)
 
 	// ReviewerAssignmentBlockers returns an uncached list of active and historical review requests
-	// plus users and teams that reviewed the current head. Every entry blocks reviewer assignment.
-	ReviewerAssignmentBlockers() ([]*Reviewer, error)
+	// plus users and teams that reviewed the current head. Every entry in Blocked blocks reviewer
+	// assignment. RequestedByApp lists the users that appLogin requested and whose request was not
+	// removed afterwards.
+	ReviewerAssignmentBlockers(appLogin string) (ReviewerBlockers, error)
 
 	// IsDraft returns the draft status of the Pull Request.
 	IsDraft() bool
@@ -243,6 +245,11 @@ const (
 type Reviewer struct {
 	Type ReviewerType
 	Name string
+}
+
+type ReviewerBlockers struct {
+	Blocked        []*Reviewer
+	RequestedByApp []string
 }
 
 type Collaborator struct {

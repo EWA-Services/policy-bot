@@ -43,6 +43,9 @@ type EvalContext struct {
 	Config           FetchedConfig
 	ReviewerRequests *ReviewerRequestCoordinator
 
+	// AppName is the GitHub App slug, used to recognize the app's own review requests.
+	AppName string
+
 	// If true, store statuses in the Status field instead of posting them to
 	// GitHub. Only the last status is saved, so when this option is enabled,
 	// callers should check for a non-nil status after each method call.

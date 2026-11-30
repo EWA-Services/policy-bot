@@ -243,7 +243,7 @@ func TestSelectReviewers(t *testing.T) {
 
 	prctx := makeContext()
 
-	selection, err := SelectReviewers(context.Background(), prctx, results, 42)
+	selection, err := SelectReviewers(context.Background(), prctx, results, 42, pull.ReviewerBlockers{})
 	require.NoError(t, err)
 	require.Len(t, selection.Users, 3, "policy should request three people")
 	require.Contains(t, selection.Users, "review-approver", "at least review-approver must be selected")
@@ -267,7 +267,7 @@ func TestSelectRequestedReviewers(t *testing.T) {
 
 	prctx := makeContext()
 
-	selection, err := SelectReviewers(context.Background(), prctx, results, 42)
+	selection, err := SelectReviewers(context.Background(), prctx, results, 42, pull.ReviewerBlockers{})
 	require.NoError(t, err)
 	require.Len(t, selection.Users, 2, "policy should request two people")
 	require.Contains(t, selection.Users, "review-approver", "at least review-approver must be selected")
@@ -326,7 +326,7 @@ func TestSelectReviewersAccountsForMaintainedApprovals(t *testing.T) {
 				},
 			}
 
-			selection, err := SelectReviewers(context.Background(), makeContext(), results, 42)
+			selection, err := SelectReviewers(context.Background(), makeContext(), results, 42, pull.ReviewerBlockers{})
 			require.NoError(t, err)
 			assert.Len(t, selection.Users, test.ExpectedCount)
 			for _, approver := range test.Approvers {
@@ -349,13 +349,13 @@ func TestSelectReviewersKeepsSeededSelectionAfterApproval(t *testing.T) {
 		},
 	}
 
-	first, err := SelectReviewers(context.Background(), makeContext(), []*common.Result{result}, 42)
+	first, err := SelectReviewers(context.Background(), makeContext(), []*common.Result{result}, 42, pull.ReviewerBlockers{})
 	require.NoError(t, err)
 	require.Len(t, first.Users, 2)
 
 	for approvedIndex := range first.Users {
 		result.Requires.Approvers = []*common.Candidate{{User: first.Users[approvedIndex]}}
-		second, err := SelectReviewers(context.Background(), makeContext(), []*common.Result{result}, 42)
+		second, err := SelectReviewers(context.Background(), makeContext(), []*common.Result{result}, 42, pull.ReviewerBlockers{})
 		require.NoError(t, err)
 		assert.Equal(t, []string{first.Users[1-approvedIndex]}, second.Users)
 	}
@@ -395,18 +395,131 @@ func TestSelectReviewersKeepsPerRuleSelectionWhenEarlierRuleCompletes(t *testing
 
 	prctx := makeContext()
 	for seed := int64(1); seed <= 25; seed++ {
-		all, err := SelectReviewers(context.Background(), prctx, []*common.Result{leadRule, primaryRule, secondaryRule}, seed)
+		all, err := SelectReviewers(context.Background(), prctx, []*common.Result{leadRule, primaryRule, secondaryRule}, seed, pull.ReviewerBlockers{})
 		require.NoError(t, err)
 		require.Len(t, all.Users, 3)
 
-		afterLeadComplete, err := SelectReviewers(context.Background(), prctx, []*common.Result{primaryRule, secondaryRule}, seed)
+		afterLeadComplete, err := SelectReviewers(context.Background(), prctx, []*common.Result{primaryRule, secondaryRule}, seed, pull.ReviewerBlockers{})
 		require.NoError(t, err)
 		assert.Equal(t, all.Users[1:], afterLeadComplete.Users, "seed=%d: primary and secondary picks must not drift when lead drops out", seed)
 
-		onlySecondary, err := SelectReviewers(context.Background(), prctx, []*common.Result{secondaryRule}, seed)
+		onlySecondary, err := SelectReviewers(context.Background(), prctx, []*common.Result{secondaryRule}, seed, pull.ReviewerBlockers{})
 		require.NoError(t, err)
 		assert.Equal(t, all.Users[2:], onlySecondary.Users, "seed=%d: secondary pick must not drift when lead and primary drop out", seed)
 	}
+}
+
+func TestSelectRandomUsersSkipsBlockedUsersInSeededOrder(t *testing.T) {
+	users := []string{"review-approver", "contributor-committer", "maintainer", "triager"}
+	result := &common.Result{
+		Name:     "blocked users",
+		Status:   common.StatusPending,
+		Requires: common.RequiresResult{Count: 1},
+		ReviewRequestRule: &common.ReviewRequestRule{
+			Users:          users,
+			RequestedCount: 1,
+			Mode:           common.RequestModeRandomUsers,
+		},
+	}
+	prctx := makeContext()
+
+	for seed := int64(1); seed <= 25; seed++ {
+		possible := getPossibleReviewers(prctx, toSet(users), mustCollaborators(t, prctx))
+		order := randomlyOrderUsers(possible, ruleRand(seed, result.Name))
+		require.Len(t, order, len(users))
+
+		blockers := pull.ReviewerBlockers{Blocked: []*pull.Reviewer{
+			{Type: pull.ReviewerUser, Name: order[0]},
+			{Type: pull.ReviewerUser, Name: order[1]},
+		}}
+		selection, err := SelectReviewers(context.Background(), prctx, []*common.Result{result}, seed, blockers)
+		require.NoError(t, err)
+		assert.Equal(t, []string{order[2]}, selection.Users, "seed=%d: must take the first unblocked user in seeded order", seed)
+	}
+}
+
+func TestSelectRandomUsersLowersCountByAppRequests(t *testing.T) {
+	users := []string{"review-approver", "contributor-committer", "maintainer", "triager"}
+	newResult := func(approvers ...string) *common.Result {
+		result := &common.Result{
+			Name:     "app requests",
+			Status:   common.StatusPending,
+			Requires: common.RequiresResult{Count: 2},
+			ReviewRequestRule: &common.ReviewRequestRule{
+				Users:          users,
+				RequestedCount: 2,
+				Mode:           common.RequestModeRandomUsers,
+			},
+		}
+		for _, approver := range approvers {
+			result.Requires.Approvers = append(result.Requires.Approvers, &common.Candidate{User: approver})
+		}
+		return result
+	}
+	blocked := func(names ...string) []*pull.Reviewer {
+		var reviewers []*pull.Reviewer
+		for _, name := range names {
+			reviewers = append(reviewers, &pull.Reviewer{Type: pull.ReviewerUser, Name: name})
+		}
+		return reviewers
+	}
+
+	tests := map[string]struct {
+		result        *common.Result
+		blockers      pull.ReviewerBlockers
+		expectedCount int
+	}{
+		"one app request leaves one to request": {
+			result:        newResult(),
+			blockers:      pull.ReviewerBlockers{Blocked: blocked("maintainer"), RequestedByApp: []string{"maintainer"}},
+			expectedCount: 1,
+		},
+		"all app requests outstanding": {
+			result:        newResult(),
+			blockers:      pull.ReviewerBlockers{Blocked: blocked("maintainer", "triager"), RequestedByApp: []string{"maintainer", "triager"}},
+			expectedCount: 0,
+		},
+		"request by another actor does not count": {
+			result:        newResult(),
+			blockers:      pull.ReviewerBlockers{Blocked: blocked("maintainer")},
+			expectedCount: 2,
+		},
+		"app request for a user outside the rule does not count": {
+			result:        newResult(),
+			blockers:      pull.ReviewerBlockers{Blocked: blocked("org-owner"), RequestedByApp: []string{"org-owner"}},
+			expectedCount: 2,
+		},
+		"app-requested approver is not counted twice": {
+			result:        newResult("maintainer"),
+			blockers:      pull.ReviewerBlockers{Blocked: blocked("maintainer"), RequestedByApp: []string{"maintainer"}},
+			expectedCount: 1,
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			selection, err := SelectReviewers(context.Background(), makeContext(), []*common.Result{test.result}, 42, test.blockers)
+			require.NoError(t, err)
+			assert.Len(t, selection.Users, test.expectedCount)
+			for _, b := range test.blockers.Blocked {
+				assert.NotContains(t, selection.Users, b.Name)
+			}
+		})
+	}
+}
+
+func toSet(users []string) map[string]struct{} {
+	set := make(map[string]struct{}, len(users))
+	for _, user := range users {
+		set[user] = struct{}{}
+	}
+	return set
+}
+
+func mustCollaborators(t *testing.T, prctx pull.Context) []*pull.Collaborator {
+	t.Helper()
+	collaborators, err := prctx.RepositoryCollaborators(pull.PermissionNone)
+	require.NoError(t, err)
+	return collaborators
 }
 
 func TestSelectAllUsersExcludesMaintainedApprovers(t *testing.T) {
@@ -423,7 +536,7 @@ func TestSelectAllUsersExcludesMaintainedApprovers(t *testing.T) {
 		},
 	}
 
-	selection, err := SelectReviewers(context.Background(), makeContext(), []*common.Result{result}, 42)
+	selection, err := SelectReviewers(context.Background(), makeContext(), []*common.Result{result}, 42, pull.ReviewerBlockers{})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"contributor-committer"}, selection.Users)
 }
@@ -446,7 +559,7 @@ func TestSelectTeamReviewersKeepsEligibleTeamForRemainingApprovals(t *testing.T)
 		},
 	}
 
-	selection, err := SelectReviewers(context.Background(), makeContext(), results, 42)
+	selection, err := SelectReviewers(context.Background(), makeContext(), results, 42, pull.ReviewerBlockers{})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"team-write"}, selection.Teams)
 }
@@ -466,7 +579,7 @@ func TestSelectReviewers_UserPermission(t *testing.T) {
 
 	prctx := makeContext()
 
-	selection, err := SelectReviewers(context.Background(), prctx, results, 42)
+	selection, err := SelectReviewers(context.Background(), prctx, results, 42, pull.ReviewerBlockers{})
 	require.NoError(t, err)
 	require.Len(t, selection.Teams, 0, "policy should request no teams")
 
@@ -491,7 +604,7 @@ func TestSelectReviewers_TeamPermission(t *testing.T) {
 
 	prctx := makeContext()
 
-	selection, err := SelectReviewers(context.Background(), prctx, results, 42)
+	selection, err := SelectReviewers(context.Background(), prctx, results, 42, pull.ReviewerBlockers{})
 	require.NoError(t, err)
 	require.Len(t, selection.Teams, 2, "policy should request two teams")
 	require.Contains(t, selection.Teams, "team-admin", "admin team seleted")
@@ -514,7 +627,7 @@ func TestSelectReviewers_TeamMembers(t *testing.T) {
 	}
 
 	prctx := makeContext()
-	selection, err := SelectReviewers(context.Background(), prctx, results, 42)
+	selection, err := SelectReviewers(context.Background(), prctx, results, 42, pull.ReviewerBlockers{})
 	require.NoError(t, err)
 	require.Empty(t, selection.Teams, "no teams should be returned")
 	require.Len(t, selection.Users, 1, "policy should request one reviewer")
@@ -535,7 +648,7 @@ func TestSelectReviewers_Team(t *testing.T) {
 	}
 
 	prctx := makeContext()
-	selection, err := SelectReviewers(context.Background(), prctx, results, 42)
+	selection, err := SelectReviewers(context.Background(), prctx, results, 42, pull.ReviewerBlockers{})
 	require.NoError(t, err)
 	require.Len(t, selection.Teams, 1, "one team should be returned")
 	require.Contains(t, selection.Teams, "team-write", "team-write should be selected")
@@ -556,7 +669,7 @@ func TestSelectReviewers_TeamNotCollaborator(t *testing.T) {
 	}
 
 	prctx := makeContext()
-	selection, err := SelectReviewers(context.Background(), prctx, results, 42)
+	selection, err := SelectReviewers(context.Background(), prctx, results, 42, pull.ReviewerBlockers{})
 	require.NoError(t, err)
 	require.Empty(t, selection.Teams, "no team should be returned")
 	require.Len(t, selection.Users, 0, "policy should request no people")
@@ -576,7 +689,7 @@ func TestSelectReviewers_Org(t *testing.T) {
 	}
 
 	prctx := makeContext()
-	selection, err := SelectReviewers(context.Background(), prctx, results, 42)
+	selection, err := SelectReviewers(context.Background(), prctx, results, 42, pull.ReviewerBlockers{})
 	require.NoError(t, err)
 	require.Len(t, selection.Users, 1, "policy should request one person")
 	require.Contains(t, selection.Users, "review-approver", "review-approver must be selected")
