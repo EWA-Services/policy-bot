@@ -102,7 +102,7 @@ func (h *IssueComment) Handle(ctx context.Context, eventType, deliveryID string,
 		return err
 	}
 
-	evalCtx.RunPostEvaluateActions(ctx, result, common.TriggerComment)
+	evalCtx.RunPostEvaluateActions(ctx, result)
 	return nil
 }
 

@@ -183,7 +183,7 @@ func ruleRand(baseSeed int64, ruleName string) *rand.Rand {
 	return rand.New(rand.NewSource(int64(h.Sum64())))
 }
 
-func SelectReviewers(ctx context.Context, prctx pull.Context, results []*common.Result, seed int64) (Selection, error) {
+func SelectReviewers(ctx context.Context, prctx pull.Context, results []*common.Result, seed int64, blockers pull.ReviewerBlockers) (Selection, error) {
 	selection := Selection{}
 
 	for _, child := range results {
@@ -196,7 +196,7 @@ func SelectReviewers(ctx context.Context, prctx pull.Context, results []*common.
 				return selection, err
 			}
 		case common.RequestModeAllUsers, common.RequestModeRandomUsers:
-			if err := selectUserReviewers(childCtx, prctx, &selection, child, ruleRand(seed, child.Name)); err != nil {
+			if err := selectUserReviewers(childCtx, prctx, &selection, child, ruleRand(seed, child.Name), blockers); err != nil {
 				return selection, err
 			}
 		default:
@@ -229,7 +229,14 @@ func selectTeamReviewers(ctx context.Context, prctx pull.Context, selection *Sel
 	return nil
 }
 
-func selectUserReviewers(ctx context.Context, prctx pull.Context, selection *Selection, result *common.Result, r *rand.Rand) error {
+func selectUserReviewers(
+	ctx context.Context,
+	prctx pull.Context,
+	selection *Selection,
+	result *common.Result,
+	r *rand.Rand,
+	blockers pull.ReviewerBlockers,
+) error {
 	logger := zerolog.Ctx(ctx)
 
 	allUsers := make(map[string]struct{})
@@ -302,12 +309,20 @@ func selectUserReviewers(ctx context.Context, prctx pull.Context, selection *Sel
 			count = max(0, requestedCount-approvalCount)
 		}
 
+		var appRequested []string
+		for _, user := range withoutApprovers(possibleReviewers, result.Requires.Approvers) {
+			if slices.Contains(blockers.RequestedByApp, user) {
+				appRequested = append(appRequested, user)
+			}
+		}
+		count = max(0, count-len(appRequested))
+
 		orderedReviewers := randomlyOrderUsers(possibleReviewers, r)
-		remainingReviewers := withoutApprovers(orderedReviewers, result.Requires.Approvers)
+		remainingReviewers := Selection{Users: withoutApprovers(orderedReviewers, result.Requires.Approvers)}.Difference(blockers.Blocked).Users
 		count = min(count, len(remainingReviewers))
 		selectedUsers := remainingReviewers[:count]
 
-		logger.Debug().Msgf("Found %d eligible reviewers; randomly selecting %d", len(possibleReviewers), count)
+		logger.Debug().Msgf("Found %d eligible reviewers and %d app requests; randomly selecting %d", len(possibleReviewers), len(appRequested), count)
 		selection.Users = append(selection.Users, selectedUsers...)
 	}
 	return nil

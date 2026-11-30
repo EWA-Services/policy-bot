@@ -1049,6 +1049,12 @@ The set of requested reviewers will not include the author of the pull request,
 users who are not collaborators on the repository, or users whose approval
 currently counts for the rule.
 
+In `random-users` mode, `policy-bot` goes through a random order that is fixed
+for each pull request and rule. It skips users who were requested before, whose
+request was removed, or who reviewed the current head. Users that `policy-bot`
+requested and that were not removed count toward `count`. Users that someone
+else requested do not count, so `policy-bot` still adds its own reviewers.
+
 When requesting reviews for rules that use repository permissions to select
 approvers, only users who are direct collaborators or members of
 repository teams are eligible for review selection. The users or their teams

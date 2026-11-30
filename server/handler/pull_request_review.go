@@ -81,7 +81,7 @@ func (h *PullRequestReview) Handle(ctx context.Context, eventType, deliveryID st
 		return err
 	}
 
-	evalCtx.RunPostEvaluateActions(ctx, result, common.TriggerReview)
+	evalCtx.RunPostEvaluateActions(ctx, result)
 	return nil
 }
 

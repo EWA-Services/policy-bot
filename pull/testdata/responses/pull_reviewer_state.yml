@@ -34,9 +34,24 @@
               "nodes": [
                 {
                   "__typename": "ReviewRequestedEvent",
+                  "actor": {
+                    "__typename": "Bot",
+                    "login": "finn-policy-bot"
+                  },
                   "requestedReviewer": {
                     "__typename": "User",
                     "login": "previously-requested-user"
+                  }
+                },
+                {
+                  "__typename": "ReviewRequestedEvent",
+                  "actor": {
+                    "__typename": "Bot",
+                    "login": "finn-policy-bot"
+                  },
+                  "requestedReviewer": {
+                    "__typename": "User",
+                    "login": "removed-user"
                   }
                 },
                 {
@@ -44,6 +59,28 @@
                   "requestedReviewer": {
                     "__typename": "User",
                     "login": "removed-user"
+                  }
+                },
+                {
+                  "__typename": "ReviewRequestedEvent",
+                  "actor": {
+                    "__typename": "User",
+                    "login": "author"
+                  },
+                  "requestedReviewer": {
+                    "__typename": "User",
+                    "login": "author-requested-user"
+                  }
+                },
+                {
+                  "__typename": "ReviewRequestedEvent",
+                  "actor": {
+                    "__typename": "User",
+                    "login": "author"
+                  },
+                  "requestedReviewer": {
+                    "__typename": "User",
+                    "login": "previously-requested-user"
                   }
                 }
               ]

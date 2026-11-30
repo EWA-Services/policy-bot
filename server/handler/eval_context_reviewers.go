@@ -22,22 +22,15 @@ import (
 	"github.com/google/go-github/v92/github"
 	"github.com/palantir/policy-bot/policy/common"
 	"github.com/palantir/policy-bot/policy/reviewer"
+	"github.com/palantir/policy-bot/pull"
 	"github.com/pkg/errors"
 	"github.com/rs/zerolog"
 )
 
-func (ec *EvalContext) requestReviewsForResult(ctx context.Context, trigger common.Trigger, result common.Result) error {
+func (ec *EvalContext) requestReviewsForResult(ctx context.Context, result common.Result) error {
 	logger := zerolog.Ctx(ctx)
 
 	if ec.PullContext.IsDraft() || result.Status != common.StatusPending {
-		return nil
-	}
-
-	// As of 2021-05-19, there are no predicates that use comments or reviews
-	// to enable or disable rules. This means these events will never cause a
-	// change in reviewer assignment and we can skip the whole process.
-	reviewTrigger := ^(common.TriggerComment | common.TriggerReview)
-	if !trigger.Matches(reviewTrigger) {
 		return nil
 	}
 
@@ -51,23 +44,16 @@ func (ec *EvalContext) requestReviewsForResult(ctx context.Context, trigger comm
 }
 
 func (ec *EvalContext) requestReviews(ctx context.Context, reqs []*common.Result) error {
-	logger := zerolog.Ctx(ctx)
-
 	seed := ec.PullContext.CreatedAt().UnixNano()
-	selection, err := reviewer.SelectReviewers(ctx, ec.PullContext, reqs, seed)
-	if err != nil {
-		return errors.Wrap(err, "failed to select reviewers")
-	}
-
-	if selection.IsEmpty() {
-		logger.Debug().Msg("No eligible users or teams found for review")
-		return nil
-	}
-
-	return ec.reconcileReviewRequests(ctx, selection)
+	return ec.reconcileReviewRequests(ctx, func(blockers pull.ReviewerBlockers) (reviewer.Selection, error) {
+		selection, err := reviewer.SelectReviewers(ctx, ec.PullContext, reqs, seed, blockers)
+		return selection, errors.Wrap(err, "failed to select reviewers")
+	})
 }
 
-func (ec *EvalContext) reconcileReviewRequests(ctx context.Context, selection reviewer.Selection) error {
+type reviewerSelector func(pull.ReviewerBlockers) (reviewer.Selection, error)
+
+func (ec *EvalContext) reconcileReviewRequests(ctx context.Context, selectReviewers reviewerSelector) error {
 	logger := zerolog.Ctx(ctx)
 	if ec.ReviewerRequests == nil {
 		return errors.New("reviewer request coordinator is not configured")
@@ -80,15 +66,20 @@ func (ec *EvalContext) reconcileReviewRequests(ctx context.Context, selection re
 	)
 	defer lease.Unlock()
 
-	blockers, err := ec.PullContext.ReviewerAssignmentBlockers()
+	blockers, err := ec.PullContext.ReviewerAssignmentBlockers(ec.AppName + "[bot]")
 	if err != nil {
 		return errors.Wrap(err, "failed to read reviewer assignment blockers")
 	}
-	blockers = append(blockers, lease.Blockers()...)
+	blockers.AddAppRequests(lease.Blockers()...)
 
-	missing := selection.Difference(blockers)
+	selection, err := selectReviewers(blockers)
+	if err != nil {
+		return err
+	}
+
+	missing := selection.Difference(blockers.Blocked)
 	if missing.IsEmpty() {
-		logger.Debug().Msg("All selected reviewers were already requested or reviewed")
+		logger.Debug().Msg("No eligible reviewers left to request")
 		return nil
 	}
 

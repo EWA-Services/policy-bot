@@ -42,6 +42,7 @@ type EvalContext struct {
 	PullContext      pull.Context
 	Config           FetchedConfig
 	ReviewerRequests *ReviewerRequestCoordinator
+	AppName          string
 
 	// If true, store statuses in the Status field instead of posting them to
 	// GitHub. Only the last status is saved, so when this option is enabled,
@@ -65,7 +66,7 @@ func (ec *EvalContext) Evaluate(ctx context.Context, trigger common.Trigger) err
 		return err
 	}
 
-	ec.RunPostEvaluateActions(ctx, result, trigger)
+	ec.RunPostEvaluateActions(ctx, result)
 	return nil
 }
 
@@ -169,10 +170,10 @@ func (ec *EvalContext) EvaluatePolicy(ctx context.Context, evaluator common.Eval
 //
 // Post-evaluate actions are best effort, so this function logs failures
 // instead of returning an error.
-func (ec *EvalContext) RunPostEvaluateActions(ctx context.Context, result common.Result, trigger common.Trigger) {
+func (ec *EvalContext) RunPostEvaluateActions(ctx context.Context, result common.Result) {
 	logger := zerolog.Ctx(ctx)
 
-	if err := ec.requestReviewsForResult(ctx, trigger, result); err != nil {
+	if err := ec.requestReviewsForResult(ctx, result); err != nil {
 		logger.Error().Err(err).Msg("Failed to request reviewers")
 	}
 

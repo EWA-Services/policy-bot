@@ -693,7 +693,7 @@ func findUserIndex(user string, users []v4Actor) int {
 	return -1
 }
 
-func (ghc *GitHubContext) ReviewerAssignmentBlockers() ([]*Reviewer, error) {
+func (ghc *GitHubContext) ReviewerAssignmentBlockers(appLogin string) (ReviewerBlockers, error) {
 	var q struct {
 		Repository struct {
 			PullRequest struct {
@@ -711,6 +711,7 @@ func (ghc *GitHubContext) ReviewerAssignmentBlockers() ([]*Reviewer, error) {
 					Nodes    []struct {
 						Type                 string `graphql:"__typename"`
 						ReviewRequestedEvent struct {
+							Actor             v4Actor
 							RequestedReviewer v4RequestedReviewer
 						} `graphql:"... on ReviewRequestedEvent"`
 						ReviewRequestRemovedEvent struct {
@@ -737,16 +738,17 @@ func (ghc *GitHubContext) ReviewerAssignmentBlockers() ([]*Reviewer, error) {
 	}
 
 	reviewers := []*Reviewer{}
+	requestedByApp := make(map[string]struct{})
 	var headSHA string
 	for {
 		complete := 0
 		if err := ghc.v4client.Query(ghc.ctx, &q, qvars); err != nil {
-			return nil, errors.Wrap(err, "failed to load reviewer assignment blockers")
+			return ReviewerBlockers{}, errors.Wrap(err, "failed to load reviewer assignment blockers")
 		}
 		if headSHA == "" {
 			headSHA = q.Repository.PullRequest.HeadRefOID
 		} else if headSHA != q.Repository.PullRequest.HeadRefOID {
-			return nil, errors.New("pull request head changed while loading reviewer assignment blockers")
+			return ReviewerBlockers{}, errors.New("pull request head changed while loading reviewer assignment blockers")
 		}
 
 		for _, n := range q.Repository.PullRequest.ReviewRequests.Nodes {
@@ -759,9 +761,17 @@ func (ghc *GitHubContext) ReviewerAssignmentBlockers() ([]*Reviewer, error) {
 		for _, n := range q.Repository.PullRequest.TimelineItems.Nodes {
 			switch n.Type {
 			case "ReviewRequestedEvent":
-				reviewers = append(reviewers, n.ReviewRequestedEvent.RequestedReviewer.ToReviewer())
+				requested := n.ReviewRequestedEvent.RequestedReviewer.ToReviewer()
+				reviewers = append(reviewers, requested)
+				if requested.Type == ReviewerUser && n.ReviewRequestedEvent.Actor.GetV3Login() == appLogin {
+					requestedByApp[requested.Name] = struct{}{}
+				}
 			case "ReviewRequestRemovedEvent":
-				reviewers = append(reviewers, n.ReviewRequestRemovedEvent.RequestedReviewer.ToReviewer())
+				removed := n.ReviewRequestRemovedEvent.RequestedReviewer.ToReviewer()
+				reviewers = append(reviewers, removed)
+				if removed.Type == ReviewerUser {
+					delete(requestedByApp, removed.Name)
+				}
 			}
 		}
 		if !q.Repository.PullRequest.TimelineItems.PageInfo.UpdateCursor(qvars, "timelineCursor") {
@@ -785,7 +795,9 @@ func (ghc *GitHubContext) ReviewerAssignmentBlockers() ([]*Reviewer, error) {
 			break
 		}
 	}
-	return reviewers, nil
+
+	appUsers := slices.Sorted(maps.Keys(requestedByApp))
+	return ReviewerBlockers{Blocked: reviewers, RequestedByApp: appUsers}, nil
 }
 
 func (ghc *GitHubContext) Teams() (map[string]Permission, error) {
