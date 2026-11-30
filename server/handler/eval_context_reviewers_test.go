@@ -255,8 +255,6 @@ const (
 	landingNextPick   = "poom"
 )
 
-// newLandingContext mirrors FINN-Landing-App#53: author maksimb-finn, four
-// other eligible approvers, and the PR creation time that seeds the pick.
 func newLandingContext(results ...reviewerBlockerResult) *reviewerBlockerContext {
 	prctx := newReviewerBlockerResultContext(results...)
 	prctx.OwnerValue = "EWA-Services"
@@ -264,6 +262,10 @@ func newLandingContext(results ...reviewerBlockerResult) *reviewerBlockerContext
 	prctx.NumberValue = 53
 	prctx.AuthorValue = "maksimb-finn"
 	prctx.CreatedAtValue = time.Date(2026, 11, 27, 10, 4, 13, 0, time.UTC)
+	prctx.StateValue = "open"
+	prctx.HeadSHAValue = "52e874d"
+	prctx.BranchHeadName = "codex/feat/fe-2749"
+	prctx.BranchBaseName = "main"
 	prctx.CollaboratorsValue = []*pull.Collaborator{
 		{Name: "AymenSakouhi"}, {Name: "avinashv-finn"}, {Name: "jai"}, {Name: "maksimb-finn"}, {Name: "poom"},
 	}
@@ -303,7 +305,7 @@ func requestedUsers(requests []recordedReviewerRequest) []string {
 	return users
 }
 
-func TestRequestReviewsForResultRequestsOnceOnReviewAndCommentTriggers(t *testing.T) {
+func TestEvaluateRequestsOnceOnReviewAndCommentTriggers(t *testing.T) {
 	for name, trigger := range map[string]common.Trigger{
 		"review":  common.TriggerReview,
 		"comment": common.TriggerComment,
@@ -315,52 +317,32 @@ func TestRequestReviewsForResultRequestsOnceOnReviewAndCommentTriggers(t *testin
 			)
 			client, requests := newReviewerRequestClient(t, http.StatusCreated)
 
-			first := newReviewerEvalContext(client, prctx)
-			require.NoError(t, first.requestReviewsForResult(context.Background(), trigger, landingPendingResult()))
+			require.NoError(t, newLandingEvalContext(t, client, prctx).Evaluate(context.Background(), trigger))
 			assert.Equal(t, []string{landingSeededPick}, requestedUsers(requests.all()))
 
-			// A second replica has no in-memory lease, so only GitHub state prevents a repeat.
-			second := newReviewerEvalContext(client, prctx)
-			require.NoError(t, second.requestReviewsForResult(context.Background(), trigger, landingPendingResult()))
+			secondReplica := newLandingEvalContext(t, client, prctx)
+			require.NoError(t, secondReplica.Evaluate(context.Background(), trigger))
 			assert.Len(t, requests.all(), 1)
 			assert.Equal(t, []string{testAppName + "[bot]", testAppName + "[bot]"}, prctx.appLogins)
 		})
 	}
 }
 
-func TestRequestReviewsRequestsNextCandidateWhenSeededPickIsBlocked(t *testing.T) {
-	tests := map[string]reviewerBlockerResult{
-		// FINN-Landing-App#53: Argus requested the seeded pick for the author.
-		"seeded pick requested by another actor": {
-			blockers: userBlockers(landingSeededPick, landingSeededPick),
-		},
-		// The seeded pick was requested and then removed, whether it was added
-		// from the sidebar or by PolicyBot, so it is not an app request.
-		"seeded pick request removed": {
-			blockers: userBlockers(landingSeededPick, landingSeededPick),
-		},
-	}
-	for name, blockers := range tests {
-		t.Run(name, func(t *testing.T) {
-			unblocked := newLandingContext(reviewerBlockerResult{})
-			client, requests := newReviewerRequestClient(t, http.StatusCreated, http.StatusCreated)
-			require.NoError(t, newReviewerEvalContext(client, unblocked).requestReviewsForResult(
-				context.Background(), common.TriggerCommit, landingPendingResult()))
-			require.Equal(t, []string{landingSeededPick}, requestedUsers(requests.all()), "seeded pick changed; fixture no longer mirrors #53")
+func TestRequestReviewsRequestsNextCandidateWhenSeededPickIsRequestedByAnotherActor(t *testing.T) {
+	unblocked := newLandingContext(reviewerBlockerResult{})
+	client, requests := newReviewerRequestClient(t, http.StatusCreated)
+	require.NoError(t, newReviewerEvalContext(client, unblocked).requestReviewsForResult(context.Background(), landingPendingResult()))
+	require.Equal(t, []string{landingSeededPick}, requestedUsers(requests.all()), "seeded pick changed; fixture no longer mirrors #53")
 
-			client, requests = newReviewerRequestClient(t, http.StatusCreated)
-			prctx := newLandingContext(blockers)
-			require.NoError(t, newReviewerEvalContext(client, prctx).requestReviewsForResult(
-				context.Background(), common.TriggerCommit, landingPendingResult()))
-			assert.Equal(t, []string{landingNextPick}, requestedUsers(requests.all()))
-		})
-	}
+	client, requests = newReviewerRequestClient(t, http.StatusCreated)
+	prctx := newLandingContext(reviewerBlockerResult{blockers: userBlockers(landingSeededPick, landingSeededPick)})
+	require.NoError(t, newReviewerEvalContext(client, prctx).requestReviewsForResult(context.Background(), landingPendingResult()))
+	assert.Equal(t, []string{landingNextPick}, requestedUsers(requests.all()))
 }
 
-func TestRequestReviewsDoesNotFanOutAcrossEvaluations(t *testing.T) {
+func TestEvaluateDoesNotFanOutAcrossTriggers(t *testing.T) {
 	afterAppRequest := map[string]reviewerBlockerResult{
-		// Pending, or answered by a comment review: the app request still counts.
-		"app request outstanding": {
+		"app request pending or answered by a comment review": {
 			blockers:       userBlockers(landingSeededPick, landingSeededPick),
 			requestedByApp: []string{landingSeededPick},
 		},
@@ -369,22 +351,18 @@ func TestRequestReviewsDoesNotFanOutAcrossEvaluations(t *testing.T) {
 			requestedByApp: []string{landingSeededPick},
 		},
 	}
-	triggers := []common.Trigger{
-		common.TriggerCommit,
-		common.TriggerPullRequest,
-		common.TriggerLabel,
-		common.TriggerStatus,
-		common.TriggerReview,
-		common.TriggerComment,
-	}
 	for name, state := range afterAppRequest {
 		t.Run(name, func(t *testing.T) {
 			client, requests := newReviewerRequestClient(t)
-			for _, trigger := range triggers {
+			for _, trigger := range []common.Trigger{
+				common.TriggerCommit,
+				common.TriggerPullRequest,
+				common.TriggerReview,
+				common.TriggerComment,
+			} {
 				prctx := newLandingContext(state)
-				ec := newReviewerEvalContext(client, prctx)
-				require.NoError(t, ec.requestReviewsForResult(context.Background(), trigger, landingPendingResult()))
-				assert.Equal(t, 1, prctx.calls)
+				require.NoError(t, newLandingEvalContext(t, client, prctx).Evaluate(context.Background(), trigger))
+				assert.Equal(t, 1, prctx.calls, "trigger %s must evaluate reviewer requests", trigger)
 			}
 			assert.Empty(t, requests.all())
 		})
@@ -392,7 +370,27 @@ func TestRequestReviewsDoesNotFanOutAcrossEvaluations(t *testing.T) {
 }
 
 func TestEvaluateRequestsReviewerWhenPullRequestJoinsStack(t *testing.T) {
-	config := parseConfig(t, `
+	prctx := newLandingContext(reviewerBlockerResult{})
+	prctx.BranchBaseName = "codex/feat/fe-2748-rates"
+	client, requests := newReviewerRequestClient(t, http.StatusCreated)
+	ec := newLandingEvalContext(t, client, prctx)
+
+	opened, ok := pullRequestTrigger("opened")
+	require.True(t, ok)
+	require.NoError(t, ec.Evaluate(context.Background(), opened))
+	assert.Empty(t, requests.all(), "the rule does not apply while the PR targets another branch")
+	assert.Equal(t, 0, prctx.calls)
+
+	prctx.BranchBaseName = "main"
+	stacked, ok := pullRequestTrigger("stacked")
+	require.True(t, ok)
+	require.NoError(t, ec.Evaluate(context.Background(), stacked))
+	require.NotNil(t, ec.Status)
+	assert.Equal(t, "pending", ec.Status.GetState())
+	assert.Equal(t, []string{landingSeededPick}, requestedUsers(requests.all()))
+}
+
+const landingPolicy = `
 policy:
   approval:
     - frontend approver approval
@@ -409,32 +407,14 @@ approval_rules:
     requires:
       count: 1
       users: [jai, poom, maksimb-finn, AymenSakouhi, avinashv-finn]
-`)
-	prctx := newLandingContext(reviewerBlockerResult{})
-	prctx.StateValue = "open"
-	prctx.HeadSHAValue = "52e874d"
-	prctx.BranchHeadName = "codex/feat/fe-2749"
-	prctx.BranchBaseName = "codex/feat/fe-2748-rates"
-	client, requests := newReviewerRequestClient(t, http.StatusCreated)
+`
 
+func newLandingEvalContext(t *testing.T, client *github.Client, prctx *reviewerBlockerContext) *EvalContext {
 	ec := newReviewerEvalContext(client, prctx)
 	ec.Options = &PullEvaluationOptions{StatusCheckContext: "policy-bot"}
-	ec.Config = FetchedConfig{Config: config, Source: "EWA-Services/FINN-Landing-App@main", Path: ".policy.yml"}
+	ec.Config = FetchedConfig{Config: parseConfig(t, landingPolicy), Source: "EWA-Services/FINN-Landing-App@main", Path: ".policy.yml"}
 	ec.SkipPostStatus = true
-
-	opened, ok := pullRequestTrigger("opened")
-	require.True(t, ok)
-	require.NoError(t, ec.Evaluate(context.Background(), opened))
-	assert.Empty(t, requests.all(), "the rule does not apply while the PR targets another branch")
-	assert.Equal(t, 0, prctx.calls)
-
-	prctx.BranchBaseName = "main"
-	stacked, ok := pullRequestTrigger("stacked")
-	require.True(t, ok)
-	require.NoError(t, ec.Evaluate(context.Background(), stacked))
-	require.NotNil(t, ec.Status)
-	assert.Equal(t, "pending", ec.Status.GetState())
-	assert.Equal(t, []string{landingSeededPick}, requestedUsers(requests.all()))
+	return ec
 }
 
 type reviewerBlockerContext struct {

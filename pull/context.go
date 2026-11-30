@@ -252,6 +252,15 @@ type ReviewerBlockers struct {
 	RequestedByApp []string
 }
 
+func (b *ReviewerBlockers) AddAppRequests(reviewers ...*Reviewer) {
+	for _, r := range reviewers {
+		b.Blocked = append(b.Blocked, r)
+		if r.Type == ReviewerUser {
+			b.RequestedByApp = append(b.RequestedByApp, r.Name)
+		}
+	}
+}
+
 type Collaborator struct {
 	Name        string
 	Permissions []CollaboratorPermission

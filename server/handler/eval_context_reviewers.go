@@ -27,7 +27,7 @@ import (
 	"github.com/rs/zerolog"
 )
 
-func (ec *EvalContext) requestReviewsForResult(ctx context.Context, trigger common.Trigger, result common.Result) error {
+func (ec *EvalContext) requestReviewsForResult(ctx context.Context, result common.Result) error {
 	logger := zerolog.Ctx(ctx)
 
 	if ec.PullContext.IsDraft() || result.Status != common.StatusPending {
@@ -70,12 +70,7 @@ func (ec *EvalContext) reconcileReviewRequests(ctx context.Context, selectReview
 	if err != nil {
 		return errors.Wrap(err, "failed to read reviewer assignment blockers")
 	}
-	for _, assigned := range lease.Blockers() {
-		blockers.Blocked = append(blockers.Blocked, assigned)
-		if assigned.Type == pull.ReviewerUser {
-			blockers.RequestedByApp = append(blockers.RequestedByApp, assigned.Name)
-		}
-	}
+	blockers.AddAppRequests(lease.Blockers()...)
 
 	selection, err := selectReviewers(blockers)
 	if err != nil {

@@ -183,9 +183,6 @@ func ruleRand(baseSeed int64, ruleName string) *rand.Rand {
 	return rand.New(rand.NewSource(int64(h.Sum64())))
 }
 
-// SelectReviewers returns the reviewers to request for the pending results.
-// In random-users mode, it skips blocked users and lowers each rule's count by
-// the eligible users that the app already requested.
 func SelectReviewers(ctx context.Context, prctx pull.Context, results []*common.Result, seed int64, blockers pull.ReviewerBlockers) (Selection, error) {
 	selection := Selection{}
 
@@ -312,12 +309,12 @@ func selectUserReviewers(
 			count = max(0, requestedCount-approvalCount)
 		}
 
-		appRequested := withoutApprovers(
-			slices.DeleteFunc(slices.Clone(possibleReviewers), func(user string) bool {
-				return !slices.Contains(blockers.RequestedByApp, user)
-			}),
-			result.Requires.Approvers,
-		)
+		var appRequested []string
+		for _, user := range withoutApprovers(possibleReviewers, result.Requires.Approvers) {
+			if slices.Contains(blockers.RequestedByApp, user) {
+				appRequested = append(appRequested, user)
+			}
+		}
 		count = max(0, count-len(appRequested))
 
 		orderedReviewers := randomlyOrderUsers(possibleReviewers, r)

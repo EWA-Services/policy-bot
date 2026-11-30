@@ -55,8 +55,6 @@ func (h *PullRequest) Handle(ctx context.Context, eventType, deliveryID string, 
 	})
 }
 
-// pullRequestTrigger maps a pull_request action to the evaluation trigger.
-// It returns false for actions that do not need an evaluation.
 func pullRequestTrigger(action string) (common.Trigger, bool) {
 	switch action {
 	case "opened", "reopened", "ready_for_review", "stacked":
