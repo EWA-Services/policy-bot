@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.43.4-finn.1](https://github.com/EWA-Services/policy-bot/compare/v1.43.3-finn.1...v1.43.4-finn.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* Request PolicyBot reviewers on stacked PRs and skip blocked picks [ENG-3566] ([#87](https://github.com/EWA-Services/policy-bot/issues/87)) ([103bcad](https://github.com/EWA-Services/policy-bot/commit/103bcad2ada8cc3e773593b3ece91a915a14ea9b))
+
 ## [1.43.3-finn.1](https://github.com/EWA-Services/policy-bot/compare/v1.43.2-finn.1...v1.43.3-finn.1) (2026-11-24)
 
 
