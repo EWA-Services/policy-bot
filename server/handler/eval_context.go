@@ -51,7 +51,6 @@ type EvalContext struct {
 	SkipPostStatus bool
 	Status         *github.RepoStatus
 
-	// trigger is the event trigger of this evaluation. ParseConfig sets it.
 	trigger common.Trigger
 }
 
@@ -227,26 +226,29 @@ func (ec *EvalContext) PostStatus(ctx context.Context, state, message string) {
 	}
 }
 
-// fetchedStatusReader is implemented by pull.GitHubContext. It returns the
-// commit status that the evaluation read, without a GitHub request.
 type fetchedStatusReader interface {
 	FetchedStatus(context string) (state, description string, ok bool)
 }
 
-// fetchedWorkflowRunsReader is implemented by pull.GitHubContext. It returns
-// true when the evaluation read the workflow runs of the commit.
 type fetchedWorkflowRunsReader interface {
 	FetchedWorkflowRuns() bool
 }
 
-// postStatusIfChanged posts the status unless the commit already has it. It
-// records the status in PostedStatuses after a successful post.
+var (
+	_ fetchedStatusReader       = (*pull.GitHubContext)(nil)
+	_ fetchedWorkflowRunsReader = (*pull.GitHubContext)(nil)
+)
+
 func (ec *EvalContext) postStatusIfChanged(ctx context.Context, owner, repo, sha string, status github.RepoStatus) error {
 	key := PostedStatusKey{Owner: owner, Repo: repo, SHA: sha, Context: status.GetContext()}
 	value := PostedStatus{State: status.GetState(), Description: status.GetDescription(), TargetURL: status.GetTargetURL()}
 
 	if reason, isSet := ec.statusIsSet(key, value); isSet {
-		zerolog.Ctx(ctx).Debug().Msgf("Skipping %q status on %s to %s because %s", key.Context, sha, value.State, reason)
+		zerolog.Ctx(ctx).Info().
+			Str("status_context", key.Context).
+			Str(LogKeyGitHubSHA, sha).
+			Str("status_state", value.State).
+			Msgf("Skipping status update because %s", reason)
 		return nil
 	}
 
@@ -257,27 +259,29 @@ func (ec *EvalContext) postStatusIfChanged(ctx context.Context, owner, repo, sha
 	return nil
 }
 
-// statusIsSet returns true and a reason when posting the status would not
-// change the commit.
-//
-// If the evaluation read the commit statuses, GitHub's state and description
-// decide. Otherwise, only a status-triggered evaluation that did not read
-// workflow runs uses the statuses that this server remembers: no other input
-// to the result can change on such an event. All other evaluations post.
 func (ec *EvalContext) statusIsSet(key PostedStatusKey, value PostedStatus) (string, bool) {
 	if r, ok := ec.PullContext.(fetchedStatusReader); ok {
 		if state, description, fetched := r.FetchedStatus(key.Context); fetched {
-			return "the commit already has this status", state == value.State && description == value.Description
+			if state != value.State || description != value.Description {
+				return "", false
+			}
+			return "the commit already has this status", true
 		}
 	}
 
-	if ec.trigger != common.TriggerStatus {
+	if !ec.canSkipFromMemory(value) {
 		return "", false
 	}
-	if r, ok := ec.PullContext.(fetchedWorkflowRunsReader); ok && r.FetchedWorkflowRuns() {
-		return "", false
+	if posted, ok := ec.PostedStatuses.Get(key); ok && posted == value {
+		return "this server already posted this success status", true
 	}
+	return "", false
+}
 
-	posted, ok := ec.PostedStatuses.Get(key)
-	return "this server already posted this status", ok && posted == value
+func (ec *EvalContext) canSkipFromMemory(value PostedStatus) bool {
+	if ec.trigger != common.TriggerStatus || value.State != "success" {
+		return false
+	}
+	r, ok := ec.PullContext.(fetchedWorkflowRunsReader)
+	return !ok || !r.FetchedWorkflowRuns()
 }

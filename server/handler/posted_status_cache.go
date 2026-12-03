@@ -18,11 +18,8 @@ import (
 	lru "github.com/hashicorp/golang-lru"
 )
 
-// DefaultPostedStatusCacheSize is the number of commit statuses that one
-// server remembers.
 const DefaultPostedStatusCacheSize = 10000
 
-// PostedStatusKey identifies one status context on one commit.
 type PostedStatusKey struct {
 	Owner   string
 	Repo    string
@@ -30,16 +27,12 @@ type PostedStatusKey struct {
 	Context string
 }
 
-// PostedStatus is the value of a commit status that policy-bot set.
 type PostedStatus struct {
 	State       string
 	Description string
 	TargetURL   string
 }
 
-// PostedStatusCache remembers the last status that this server knows
-// policy-bot set for each commit and context. Other servers can set statuses
-// too, so a value in the cache can be out of date.
 type PostedStatusCache struct {
 	entries *lru.Cache
 }
@@ -71,4 +64,12 @@ func (c *PostedStatusCache) Set(key PostedStatusKey, status PostedStatus) {
 	}
 
 	c.entries.Add(key, status)
+}
+
+func (c *PostedStatusCache) Remove(key PostedStatusKey) {
+	if c == nil {
+		return
+	}
+
+	c.entries.Remove(key)
 }

@@ -851,17 +851,11 @@ func (ghc *GitHubContext) LatestStatuses() (map[string]string, error) {
 	return ghc.statuses, nil
 }
 
-// fetchedStatus is the latest commit status for one context.
 type fetchedStatus struct {
 	state       string
 	description string
 }
 
-// FetchedStatus returns the state and description of the latest commit
-// status for the context, as read by LatestStatuses. It does not call GitHub.
-// ok is false when LatestStatuses has not read the statuses yet. When the
-// statuses were read but the commit has no status for the context, state and
-// description are empty and ok is true.
 func (ghc *GitHubContext) FetchedStatus(context string) (state, description string, ok bool) {
 	if ghc.commitStatuses == nil {
 		return "", "", false
@@ -936,8 +930,6 @@ func WorkflowRunFromContext(ctx context.Context) (*github.WorkflowRun, bool) {
 
 const workflowRunPending = "pending"
 
-// FetchedWorkflowRuns returns true when LatestWorkflowRuns has read the
-// workflow runs for the head commit. It does not call GitHub.
 func (ghc *GitHubContext) FetchedWorkflowRuns() bool {
 	return ghc.workflowRuns != nil
 }

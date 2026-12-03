@@ -40,8 +40,6 @@ const (
 	postedStatusURL     = "https://policy-bot.example.com/details/testorg/testrepo/42"
 )
 
-// statusServer is a fake GitHub that counts POST /statuses requests and keeps
-// the latest status for each context.
 type statusServer struct {
 	mu       sync.Mutex
 	posts    []github.RepoStatus
@@ -107,9 +105,6 @@ func (s *statusServer) failNext(n int) {
 	s.failures = n
 }
 
-// fetchingStatusContext reads commit statuses from the fake GitHub, like
-// pull.GitHubContext. FetchedStatus reports ok=false until LatestStatuses
-// runs, unless a test sets fetched.
 type fetchingStatusContext struct {
 	*pulltest.Context
 	server           *statusServer
@@ -189,17 +184,32 @@ func postedStatusKey(context string) PostedStatusKey {
 	return PostedStatusKey{Owner: postedStatusOwner, Repo: postedStatusRepo, SHA: postedStatusSHA, Context: context}
 }
 
-func TestPostStatusSkipsStatusTriggeredRepeat(t *testing.T) {
+func TestPostStatusSkipsStatusTriggeredSuccessRepeat(t *testing.T) {
 	client, server := newStatusServer(t)
 	cache := newTestPostedStatusCache(t)
 
 	ec := newPostedStatusEvalContext(client, newFetchingStatusContext(server), cache, common.TriggerStatus)
-	ec.PostStatus(context.Background(), "pending", "1 approval required")
+	ec.PostStatus(context.Background(), "success", "Approved by alice")
 	require.Equal(t, 1, server.postCount())
 
 	ec = newPostedStatusEvalContext(client, newFetchingStatusContext(server), cache, common.TriggerStatus)
-	ec.PostStatus(context.Background(), "pending", "1 approval required")
-	assert.Equal(t, 1, server.postCount(), "a status-triggered repeat must not post")
+	ec.PostStatus(context.Background(), "success", "Approved by alice")
+	assert.Equal(t, 1, server.postCount(), "a status-triggered success repeat must not post")
+}
+
+func TestPostStatusPostsNonSuccessRepeatWhenMemoryMayBeStale(t *testing.T) {
+	for _, state := range []string{"pending", "failure", "error"} {
+		t.Run(state, func(t *testing.T) {
+			client, server := newStatusServer(t)
+			cache := newTestPostedStatusCache(t)
+			cache.Set(postedStatusKey(postedStatusContext), PostedStatus{State: state, Description: "1 approval required", TargetURL: postedStatusURL})
+
+			ec := newPostedStatusEvalContext(client, newFetchingStatusContext(server), cache, common.TriggerStatus)
+			ec.PostStatus(context.Background(), state, "1 approval required")
+			require.Equal(t, 1, server.postCount(), "a remembered non-success status must not be trusted, the other replica may have posted success")
+			assert.Equal(t, state, server.lastPost().GetState())
+		})
+	}
 }
 
 func TestPostStatusPostsChangedStatus(t *testing.T) {
@@ -207,8 +217,8 @@ func TestPostStatusPostsChangedStatus(t *testing.T) {
 		state       string
 		description string
 	}{
-		"changed state":       {state: "success", description: "1 approval required"},
-		"changed description": {state: "pending", description: "2 approvals required"},
+		"changed state":       {state: "pending", description: "Approved by alice"},
+		"changed description": {state: "success", description: "Approved by bob"},
 	}
 
 	for name, test := range tests {
@@ -217,7 +227,7 @@ func TestPostStatusPostsChangedStatus(t *testing.T) {
 			cache := newTestPostedStatusCache(t)
 
 			ec := newPostedStatusEvalContext(client, newFetchingStatusContext(server), cache, common.TriggerStatus)
-			ec.PostStatus(context.Background(), "pending", "1 approval required")
+			ec.PostStatus(context.Background(), "success", "Approved by alice")
 			require.Equal(t, 1, server.postCount())
 
 			ec = newPostedStatusEvalContext(client, newFetchingStatusContext(server), cache, common.TriggerStatus)
@@ -232,10 +242,10 @@ func TestPostStatusPostsChangedStatus(t *testing.T) {
 func TestPostStatusPostsReviewTriggeredRepeat(t *testing.T) {
 	client, server := newStatusServer(t)
 	cache := newTestPostedStatusCache(t)
-	cache.Set(postedStatusKey(postedStatusContext), PostedStatus{State: "pending", Description: "1 approval required", TargetURL: postedStatusURL})
+	cache.Set(postedStatusKey(postedStatusContext), PostedStatus{State: "success", Description: "Approved by alice", TargetURL: postedStatusURL})
 
 	ec := newPostedStatusEvalContext(client, newFetchingStatusContext(server), cache, common.TriggerReview)
-	ec.PostStatus(context.Background(), "pending", "1 approval required")
+	ec.PostStatus(context.Background(), "success", "Approved by alice")
 	assert.Equal(t, 1, server.postCount(), "a review-triggered evaluation must post even when the memory matches")
 }
 
@@ -251,10 +261,20 @@ func TestPostStatusSkipsFetchedMatch(t *testing.T) {
 	assert.Equal(t, 0, server.postCount(), "a status equal to the fetched status must not post")
 }
 
+func TestPostStatusPostsWhenFetchedDescriptionDiffers(t *testing.T) {
+	client, server := newStatusServer(t)
+	prctx := newFetchingStatusContext(server)
+	prctx.fetched = map[string]github.RepoStatus{
+		postedStatusContext: {State: new("pending"), Description: new("1 approval required")},
+	}
+
+	ec := newPostedStatusEvalContext(client, prctx, newTestPostedStatusCache(t), common.TriggerStatus)
+	ec.PostStatus(context.Background(), "pending", "2 approvals required")
+	require.Equal(t, 1, server.postCount(), "a description that differs from the fetched status must post")
+	assert.Equal(t, "2 approvals required", server.lastPost().GetDescription())
+}
+
 func TestPostStatusPostsWhenFetchedStatusDiffersFromMemory(t *testing.T) {
-	// This replica posted pending. The other replica then posted success,
-	// which this replica did not see. A CI event makes this replica compute
-	// pending again.
 	client, server := newStatusServer(t)
 	cache := newTestPostedStatusCache(t)
 	cache.Set(postedStatusKey(postedStatusContext), PostedStatus{State: "pending", Description: "1 approval required", TargetURL: postedStatusURL})
@@ -273,14 +293,14 @@ func TestPostStatusPostsWhenFetchedStatusDiffersFromMemory(t *testing.T) {
 func TestPostStatusPostsWhenWorkflowRunsWereRead(t *testing.T) {
 	client, server := newStatusServer(t)
 	cache := newTestPostedStatusCache(t)
-	cache.Set(postedStatusKey(postedStatusContext), PostedStatus{State: "pending", Description: "1 approval required", TargetURL: postedStatusURL})
+	cache.Set(postedStatusKey(postedStatusContext), PostedStatus{State: "success", Description: "Approved by alice", TargetURL: postedStatusURL})
 
 	prctx := newFetchingStatusContext(server)
 	_, err := prctx.LatestWorkflowRuns()
 	require.NoError(t, err)
 
 	ec := newPostedStatusEvalContext(client, prctx, cache, common.TriggerStatus)
-	ec.PostStatus(context.Background(), "pending", "1 approval required")
+	ec.PostStatus(context.Background(), "success", "Approved by alice")
 	assert.Equal(t, 1, server.postCount(), "an evaluation that read workflow runs must post when the memory matches")
 }
 
@@ -291,7 +311,7 @@ func TestPostStatusDoesNotRecordFailedPost(t *testing.T) {
 
 	for range 3 {
 		ec := newPostedStatusEvalContext(client, newFetchingStatusContext(server), cache, common.TriggerStatus)
-		ec.PostStatus(context.Background(), "pending", "1 approval required")
+		ec.PostStatus(context.Background(), "success", "Approved by alice")
 	}
 
 	assert.Equal(t, 2, server.postCount(), "the failed post is retried once, then the repeat is skipped")
@@ -300,18 +320,18 @@ func TestPostStatusDoesNotRecordFailedPost(t *testing.T) {
 func TestPostStatusTracksContextsSeparately(t *testing.T) {
 	client, server := newStatusServer(t)
 	cache := newTestPostedStatusCache(t)
-	cache.Set(postedStatusKey(postedStatusContext), PostedStatus{State: "pending", Description: "1 approval required", TargetURL: postedStatusURL})
+	cache.Set(postedStatusKey(postedStatusContext), PostedStatus{State: "success", Description: "Approved by alice", TargetURL: postedStatusURL})
 
 	ec := newPostedStatusEvalContext(client, newFetchingStatusContext(server), cache, common.TriggerStatus)
 	ec.Options.PostInsecureStatusChecks = true
-	ec.PostStatus(context.Background(), "pending", "1 approval required")
+	ec.PostStatus(context.Background(), "success", "Approved by alice")
 
 	require.Equal(t, 1, server.postCount(), "only the insecure context is missing from the memory")
 	assert.Equal(t, "policy-bot", server.lastPost().GetContext())
 
 	ec = newPostedStatusEvalContext(client, newFetchingStatusContext(server), cache, common.TriggerStatus)
 	ec.Options.PostInsecureStatusChecks = true
-	ec.PostStatus(context.Background(), "pending", "1 approval required")
+	ec.PostStatus(context.Background(), "success", "Approved by alice")
 	assert.Equal(t, 1, server.postCount(), "both contexts are now in the memory")
 }
 
@@ -393,4 +413,35 @@ func TestStatusEventRecordsOwnStatus(t *testing.T) {
 	status, ok := cache.Get(postedStatusKey(postedStatusContext))
 	require.True(t, ok, "the other replica's post must be recorded")
 	assert.Equal(t, PostedStatus{State: "success", Description: "Approved by alice", TargetURL: postedStatusURL}, status)
+}
+
+func TestStatusEventFromOtherSenderForgetsRememberedStatus(t *testing.T) {
+	client, server := newStatusServer(t)
+	cache := newTestPostedStatusCache(t)
+	cache.Set(postedStatusKey(postedStatusContext), PostedStatus{State: "success", Description: "Approved by alice", TargetURL: postedStatusURL})
+	h := &Status{Base: Base{
+		ClientCreator:  checkRunTestClientCreator{client: client},
+		PullOpts:       &PullEvaluationOptions{StatusCheckContext: "policy-bot"},
+		PostedStatuses: cache,
+		AppName:        testAppName,
+	}}
+
+	server.failNext(1)
+	payload := []byte(`{
+		"context": "policy-bot: main",
+		"state": "failure",
+		"description": "forged",
+		"commit": {"sha": "abc123"},
+		"repository": {"name": "testrepo", "owner": {"login": "testorg"}},
+		"sender": {"login": "mallory"},
+		"installation": {"id": 1}
+	}`)
+	require.Error(t, h.Handle(context.Background(), "status", "delivery", payload), "the corrective post fails")
+	_, ok := cache.Get(postedStatusKey(postedStatusContext))
+	require.False(t, ok, "a status set by another sender must remove the remembered status")
+
+	ec := newPostedStatusEvalContext(client, newFetchingStatusContext(server), cache, common.TriggerStatus)
+	ec.PostStatus(context.Background(), "success", "Approved by alice")
+	require.Equal(t, 2, server.postCount(), "the next status-triggered evaluation must post")
+	assert.Equal(t, "success", server.lastPost().GetState())
 }
