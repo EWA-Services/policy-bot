@@ -277,17 +277,17 @@ func TestPostStatusPostsWhenFetchedDescriptionDiffers(t *testing.T) {
 func TestPostStatusPostsWhenFetchedStatusDiffersFromMemory(t *testing.T) {
 	client, server := newStatusServer(t)
 	cache := newTestPostedStatusCache(t)
-	cache.Set(postedStatusKey(postedStatusContext), PostedStatus{State: "pending", Description: "1 approval required", TargetURL: postedStatusURL})
+	cache.Set(postedStatusKey(postedStatusContext), PostedStatus{State: "success", Description: "Approved by alice", TargetURL: postedStatusURL})
 
 	prctx := newFetchingStatusContext(server)
 	prctx.fetched = map[string]github.RepoStatus{
-		postedStatusContext: {State: new("success"), Description: new("Approved by alice")},
+		postedStatusContext: {State: new("pending"), Description: new("1 approval required")},
 	}
 
 	ec := newPostedStatusEvalContext(client, prctx, cache, common.TriggerStatus)
-	ec.PostStatus(context.Background(), "pending", "1 approval required")
-	require.Equal(t, 1, server.postCount(), "a fetched status that differs must post even when the memory matches")
-	assert.Equal(t, "pending", server.lastPost().GetState())
+	ec.PostStatus(context.Background(), "success", "Approved by alice")
+	require.Equal(t, 1, server.postCount(), "a fetched status that differs must post even when the success memory matches")
+	assert.Equal(t, "success", server.lastPost().GetState())
 }
 
 func TestPostStatusPostsWhenWorkflowRunsWereRead(t *testing.T) {

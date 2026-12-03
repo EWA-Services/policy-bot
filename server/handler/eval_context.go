@@ -273,7 +273,7 @@ func (ec *EvalContext) statusIsSet(key PostedStatusKey, value PostedStatus) (str
 		return "", false
 	}
 	if posted, ok := ec.PostedStatuses.Get(key); ok && posted == value {
-		return "this server already posted this success status", true
+		return "policy-bot already set this success status", true
 	}
 	return "", false
 }
