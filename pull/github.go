@@ -145,6 +145,7 @@ type GitHubContext struct {
 	permissions                map[string]Permission
 	teams                      map[string]Permission
 	statuses                   map[string]string
+	commitStatuses             map[string]fetchedStatus
 	labels                     []string
 	pushedAt                   map[string]time.Time
 	workflowRuns               map[string][]string
@@ -827,7 +828,7 @@ func (ghc *GitHubContext) Teams() (map[string]Permission, error) {
 
 func (ghc *GitHubContext) LatestStatuses() (map[string]string, error) {
 	if ghc.statuses == nil {
-		statuses, err := ghc.getStatuses()
+		commitStatuses, err := ghc.getStatuses()
 		if err != nil {
 			return nil, err
 		}
@@ -837,27 +838,51 @@ func (ghc *GitHubContext) LatestStatuses() (map[string]string, error) {
 			return nil, err
 		}
 
+		statuses := make(map[string]string, len(commitStatuses)+len(checkStatuses))
+		for name, s := range commitStatuses {
+			statuses[name] = s.state
+		}
 		maps.Copy(statuses, checkStatuses)
 
+		ghc.commitStatuses = commitStatuses
 		ghc.statuses = statuses
 	}
 
 	return ghc.statuses, nil
 }
 
-func (ghc *GitHubContext) getStatuses() (map[string]string, error) {
+// fetchedStatus is the latest commit status for one context.
+type fetchedStatus struct {
+	state       string
+	description string
+}
+
+// FetchedStatus returns the state and description of the latest commit
+// status for the context, as read by LatestStatuses. It does not call GitHub.
+// ok is false when LatestStatuses has not read the statuses yet. When the
+// statuses were read but the commit has no status for the context, state and
+// description are empty and ok is true.
+func (ghc *GitHubContext) FetchedStatus(context string) (state, description string, ok bool) {
+	if ghc.commitStatuses == nil {
+		return "", "", false
+	}
+	s := ghc.commitStatuses[context]
+	return s.state, s.description, true
+}
+
+func (ghc *GitHubContext) getStatuses() (map[string]fetchedStatus, error) {
 	opt := &github.ListOptions{
 		PerPage: 100,
 	}
 	// get all pages of results
-	statuses := make(map[string]string)
+	statuses := make(map[string]fetchedStatus)
 	for {
 		combinedStatus, resp, err := ghc.client.Repositories.GetCombinedStatus(ghc.ctx, ghc.owner, ghc.repo, ghc.HeadSHA(), opt)
 		if err != nil {
 			return nil, errors.Wrapf(err, "failed to get statuses for page %d", opt.Page)
 		}
 		for _, s := range combinedStatus.Statuses {
-			statuses[s.GetContext()] = s.GetState()
+			statuses[s.GetContext()] = fetchedStatus{state: s.GetState(), description: s.GetDescription()}
 		}
 		if resp.NextPage == 0 {
 			break
@@ -910,6 +935,12 @@ func WorkflowRunFromContext(ctx context.Context) (*github.WorkflowRun, bool) {
 }
 
 const workflowRunPending = "pending"
+
+// FetchedWorkflowRuns returns true when LatestWorkflowRuns has read the
+// workflow runs for the head commit. It does not call GitHub.
+func (ghc *GitHubContext) FetchedWorkflowRuns() bool {
+	return ghc.workflowRuns != nil
+}
 
 func (ghc *GitHubContext) LatestWorkflowRuns() (map[string][]string, error) {
 	if ghc.workflowRuns != nil {

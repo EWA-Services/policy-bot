@@ -70,6 +70,12 @@ func (h *Status) processOwn(ctx context.Context, event github.StatusEvent) error
 	sender := event.GetSender()
 
 	if sender.GetLogin() == h.AppName+"[bot]" {
+		// Another server may have posted this status. Remember it, so this
+		// server does not skip a status that differs from it.
+		h.PostedStatuses.Set(
+			PostedStatusKey{Owner: ownerName, Repo: repoName, SHA: commitSHA, Context: event.GetContext()},
+			PostedStatus{State: event.GetState(), Description: event.GetDescription(), TargetURL: event.GetTargetURL()},
+		)
 		return nil
 	}
 

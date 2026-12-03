@@ -42,6 +42,7 @@ type EvalContext struct {
 	PullContext      pull.Context
 	Config           FetchedConfig
 	ReviewerRequests *ReviewerRequestCoordinator
+	PostedStatuses   *PostedStatusCache
 	AppName          string
 
 	// If true, store statuses in the Status field instead of posting them to
@@ -49,6 +50,9 @@ type EvalContext struct {
 	// callers should check for a non-nil status after each method call.
 	SkipPostStatus bool
 	Status         *github.RepoStatus
+
+	// trigger is the event trigger of this evaluation. ParseConfig sets it.
+	trigger common.Trigger
 }
 
 // Evaluate runs the full process for evaluating a pull request.
@@ -75,6 +79,7 @@ func (ec *EvalContext) Evaluate(ctx context.Context, trigger common.Trigger) err
 // evaluation for the trigger.
 func (ec *EvalContext) ParseConfig(ctx context.Context, trigger common.Trigger) (common.Evaluator, error) {
 	logger := zerolog.Ctx(ctx)
+	ec.trigger = trigger
 
 	fc := ec.Config
 	switch {
@@ -211,13 +216,68 @@ func (ec *EvalContext) PostStatus(ctx context.Context, state, message string) {
 		return
 	}
 
-	if err := PostStatus(ctx, ec.Client, owner, repo, sha, status); err != nil {
+	if err := ec.postStatusIfChanged(ctx, owner, repo, sha, status); err != nil {
 		logger.Err(err).Msg("Failed to post repo status")
 	}
 	if ec.Options.PostInsecureStatusChecks {
 		status.Context = new(ec.Options.StatusCheckContext)
-		if err := PostStatus(ctx, ec.Client, owner, repo, sha, status); err != nil {
+		if err := ec.postStatusIfChanged(ctx, owner, repo, sha, status); err != nil {
 			logger.Err(err).Msg("Failed to post insecure repo status")
 		}
 	}
+}
+
+// fetchedStatusReader is implemented by pull.GitHubContext. It returns the
+// commit status that the evaluation read, without a GitHub request.
+type fetchedStatusReader interface {
+	FetchedStatus(context string) (state, description string, ok bool)
+}
+
+// fetchedWorkflowRunsReader is implemented by pull.GitHubContext. It returns
+// true when the evaluation read the workflow runs of the commit.
+type fetchedWorkflowRunsReader interface {
+	FetchedWorkflowRuns() bool
+}
+
+// postStatusIfChanged posts the status unless the commit already has it. It
+// records the status in PostedStatuses after a successful post.
+func (ec *EvalContext) postStatusIfChanged(ctx context.Context, owner, repo, sha string, status github.RepoStatus) error {
+	key := PostedStatusKey{Owner: owner, Repo: repo, SHA: sha, Context: status.GetContext()}
+	value := PostedStatus{State: status.GetState(), Description: status.GetDescription(), TargetURL: status.GetTargetURL()}
+
+	if reason, isSet := ec.statusIsSet(key, value); isSet {
+		zerolog.Ctx(ctx).Debug().Msgf("Skipping %q status on %s to %s because %s", key.Context, sha, value.State, reason)
+		return nil
+	}
+
+	if err := PostStatus(ctx, ec.Client, owner, repo, sha, status); err != nil {
+		return err
+	}
+	ec.PostedStatuses.Set(key, value)
+	return nil
+}
+
+// statusIsSet returns true and a reason when posting the status would not
+// change the commit.
+//
+// If the evaluation read the commit statuses, GitHub's state and description
+// decide. Otherwise, only a status-triggered evaluation that did not read
+// workflow runs uses the statuses that this server remembers: no other input
+// to the result can change on such an event. All other evaluations post.
+func (ec *EvalContext) statusIsSet(key PostedStatusKey, value PostedStatus) (string, bool) {
+	if r, ok := ec.PullContext.(fetchedStatusReader); ok {
+		if state, description, fetched := r.FetchedStatus(key.Context); fetched {
+			return "the commit already has this status", state == value.State && description == value.Description
+		}
+	}
+
+	if ec.trigger != common.TriggerStatus {
+		return "", false
+	}
+	if r, ok := ec.PullContext.(fetchedWorkflowRunsReader); ok && r.FetchedWorkflowRuns() {
+		return "", false
+	}
+
+	posted, ok := ec.PostedStatuses.Get(key)
+	return "this server already posted this status", ok && posted == value
 }

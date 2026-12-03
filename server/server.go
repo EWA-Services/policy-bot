@@ -152,6 +152,10 @@ func New(c *Config) (*Server, error) {
 	}
 
 	seenPolicyCache := handler.NewSeenPolicyCache()
+	postedStatusCache, err := handler.NewPostedStatusCache(handler.DefaultPostedStatusCacheSize)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to initialize posted status cache")
+	}
 	policyConfigTTL := c.Cache.PolicyConfigTTL
 	if policyConfigTTL == 0 {
 		policyConfigTTL = DefaultPolicyConfigTTL
@@ -178,6 +182,7 @@ func New(c *Config) (*Server, error) {
 		Installations:    githubapp.NewInstallationsService(appClient),
 		GlobalCache:      globalCache,
 		ReviewerRequests: handler.NewReviewerRequestCoordinator(),
+		PostedStatuses:   postedStatusCache,
 
 		PullOpts: &c.Options,
 		ConfigFetcher: &handler.ConfigFetcher{

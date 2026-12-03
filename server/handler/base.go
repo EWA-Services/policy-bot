@@ -39,6 +39,7 @@ type Base struct {
 	BaseConfig       *baseapp.HTTPConfig
 	PullOpts         *PullEvaluationOptions
 	ReviewerRequests *ReviewerRequestCoordinator
+	PostedStatuses   *PostedStatusCache
 
 	AppName string
 }
@@ -92,6 +93,7 @@ func (b *Base) NewEvalContext(ctx context.Context, installationID int64, loc pul
 		PullContext:      prctx,
 		Config:           fetchedConfig,
 		ReviewerRequests: b.ReviewerRequests,
+		PostedStatuses:   b.PostedStatuses,
 		AppName:          b.AppName,
 	}, nil
 }
