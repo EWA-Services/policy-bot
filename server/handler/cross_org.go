@@ -30,18 +30,21 @@ type CrossOrgMembershipContext struct {
 	installations githubapp.InstallationsService
 	clientCreator githubapp.ClientCreator
 
+	nonMembers *pull.NonMemberCache
+
 	mbrCtxs map[string]pull.MembershipContext
 }
 
-func NewCrossOrgMembershipContext(ctx context.Context, client *github.Client, orgName string, installations githubapp.InstallationsService, clientCreator githubapp.ClientCreator) *CrossOrgMembershipContext {
+func NewCrossOrgMembershipContext(ctx context.Context, client *github.Client, orgName string, installations githubapp.InstallationsService, clientCreator githubapp.ClientCreator, nonMembers *pull.NonMemberCache) *CrossOrgMembershipContext {
 	mbrCtx := &CrossOrgMembershipContext{
 		ctx:           ctx,
 		lookupClient:  client,
 		installations: installations,
 		clientCreator: clientCreator,
+		nonMembers:    nonMembers,
 		mbrCtxs:       make(map[string]pull.MembershipContext),
 	}
-	mbrCtx.mbrCtxs[orgName] = pull.NewGitHubMembershipContext(ctx, client)
+	mbrCtx.mbrCtxs[orgName] = pull.NewGitHubMembershipContext(ctx, client, nonMembers)
 	return mbrCtx
 }
 
@@ -63,7 +66,7 @@ func (c *CrossOrgMembershipContext) getCtxForOrg(name string) (pull.MembershipCo
 			return nil, err
 		}
 
-		mbrCtx = pull.NewGitHubMembershipContext(c.ctx, client)
+		mbrCtx = pull.NewGitHubMembershipContext(c.ctx, client, c.nonMembers)
 		c.mbrCtxs[name] = mbrCtx
 	}
 

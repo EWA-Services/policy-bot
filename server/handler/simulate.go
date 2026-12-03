@@ -167,7 +167,7 @@ func (h *Simulate) newSimulatedContext(ctx context.Context, installationID int64
 		return nil, nil, err
 	}
 
-	mbrCtx := NewCrossOrgMembershipContext(ctx, client, loc.Owner, h.Installations, h.ClientCreator)
+	mbrCtx := NewCrossOrgMembershipContext(ctx, client, loc.Owner, h.Installations, h.ClientCreator, h.NonMemberCache)
 	prctx, err := pull.NewGitHubContext(ctx, mbrCtx, h.GlobalCache, client, v4client, loc)
 	if err != nil {
 		return nil, nil, err
