@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.43.5-finn.1](https://github.com/EWA-Services/policy-bot/compare/v1.43.4-finn.1...v1.43.5-finn.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* Skip org-membership lookups for bots and cache negative answers [ENG-3614] ([#95](https://github.com/EWA-Services/policy-bot/issues/95)) ([1d28315](https://github.com/EWA-Services/policy-bot/commit/1d28315c5a1921981cb2149926492b61c4dfe9a5))
+* Stop PolicyBot from posting a commit status that is already set [ENG-3613] ([#96](https://github.com/EWA-Services/policy-bot/issues/96)) ([5c1cb70](https://github.com/EWA-Services/policy-bot/commit/5c1cb70ca525582688cb1af44d2e565c86c38fcd))
+
 ## [1.43.4-finn.1](https://github.com/EWA-Services/policy-bot/compare/v1.43.3-finn.1...v1.43.4-finn.1) (2026-11-30)
 
 
