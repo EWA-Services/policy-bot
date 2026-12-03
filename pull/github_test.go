@@ -850,6 +850,21 @@ func TestLatestWorkflowRuns(t *testing.T) {
 	assert.Equal(t, 2, runsRule.Count, "incorrect http request count")
 }
 
+func TestFetchedWorkflowRuns(t *testing.T) {
+	rp := &ResponsePlayer{}
+	rp.AddRule(
+		ExactPathMatcher("/repos/testorg/testrepo/actions/runs"),
+		"testdata/responses/pull_workflow_runs.yml",
+	)
+
+	ctx := makeContext(t, rp, nil, nil).(*GitHubContext)
+	assert.False(t, ctx.FetchedWorkflowRuns(), "workflow runs are not fetched before LatestWorkflowRuns")
+
+	_, err := ctx.LatestWorkflowRuns()
+	require.NoError(t, err)
+	assert.True(t, ctx.FetchedWorkflowRuns())
+}
+
 func TestLatestStatuses(t *testing.T) {
 	pr := defaultTestPR()
 
@@ -872,6 +887,38 @@ func TestLatestStatuses(t *testing.T) {
 	assert.Equal(t, statuses["commit-status-b"], "pending", "incorrect conclusion for 'commit-status-a' status")
 	assert.Equal(t, statuses["check-run-a"], "success", "incorrect conclusion for 'check-run-a' status")
 	assert.Equal(t, statuses["check-run-b"], "failure", "incorrect conclusion for 'check-run-b' status")
+}
+
+func TestFetchedStatus(t *testing.T) {
+	pr := defaultTestPR()
+
+	rp := &ResponsePlayer{}
+	rp.AddRule(
+		ExactPathMatcher("/repos/testorg/testrepo/commits/"+pr.Head.GetSHA()+"/status"),
+		"testdata/responses/combined_status_for_ref.yml",
+	)
+	rp.AddRule(
+		ExactPathMatcher("/repos/testorg/testrepo/commits/"+pr.Head.GetSHA()+"/check-runs"),
+		"testdata/responses/check_runs_for_ref.yml",
+	)
+
+	ctx := makeContext(t, rp, pr, nil).(*GitHubContext)
+
+	_, _, ok := ctx.FetchedStatus("commit-status-b")
+	assert.False(t, ok, "statuses are not fetched before LatestStatuses")
+
+	_, err := ctx.LatestStatuses()
+	require.NoError(t, err)
+
+	state, desc, ok := ctx.FetchedStatus("commit-status-b")
+	assert.True(t, ok)
+	assert.Equal(t, "pending", state)
+	assert.Equal(t, "Waiting for approval", desc)
+
+	state, desc, ok = ctx.FetchedStatus("missing-status")
+	assert.True(t, ok, "a fetched commit without the context reports an empty status")
+	assert.Empty(t, state)
+	assert.Empty(t, desc)
 }
 
 func makeContext(t *testing.T, rp *ResponsePlayer, pr *github.PullRequest, gc GlobalCache) Context {

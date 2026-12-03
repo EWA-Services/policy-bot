@@ -42,6 +42,7 @@ type EvalContext struct {
 	PullContext      pull.Context
 	Config           FetchedConfig
 	ReviewerRequests *ReviewerRequestCoordinator
+	PostedStatuses   *PostedStatusCache
 	AppName          string
 
 	// If true, store statuses in the Status field instead of posting them to
@@ -49,6 +50,8 @@ type EvalContext struct {
 	// callers should check for a non-nil status after each method call.
 	SkipPostStatus bool
 	Status         *github.RepoStatus
+
+	trigger common.Trigger
 }
 
 // Evaluate runs the full process for evaluating a pull request.
@@ -75,6 +78,7 @@ func (ec *EvalContext) Evaluate(ctx context.Context, trigger common.Trigger) err
 // evaluation for the trigger.
 func (ec *EvalContext) ParseConfig(ctx context.Context, trigger common.Trigger) (common.Evaluator, error) {
 	logger := zerolog.Ctx(ctx)
+	ec.trigger = trigger
 
 	fc := ec.Config
 	switch {
@@ -211,13 +215,73 @@ func (ec *EvalContext) PostStatus(ctx context.Context, state, message string) {
 		return
 	}
 
-	if err := PostStatus(ctx, ec.Client, owner, repo, sha, status); err != nil {
+	if err := ec.postStatusIfChanged(ctx, owner, repo, sha, status); err != nil {
 		logger.Err(err).Msg("Failed to post repo status")
 	}
 	if ec.Options.PostInsecureStatusChecks {
 		status.Context = new(ec.Options.StatusCheckContext)
-		if err := PostStatus(ctx, ec.Client, owner, repo, sha, status); err != nil {
+		if err := ec.postStatusIfChanged(ctx, owner, repo, sha, status); err != nil {
 			logger.Err(err).Msg("Failed to post insecure repo status")
 		}
 	}
+}
+
+type fetchedStatusReader interface {
+	FetchedStatus(context string) (state, description string, ok bool)
+}
+
+type fetchedWorkflowRunsReader interface {
+	FetchedWorkflowRuns() bool
+}
+
+var (
+	_ fetchedStatusReader       = (*pull.GitHubContext)(nil)
+	_ fetchedWorkflowRunsReader = (*pull.GitHubContext)(nil)
+)
+
+func (ec *EvalContext) postStatusIfChanged(ctx context.Context, owner, repo, sha string, status github.RepoStatus) error {
+	key := PostedStatusKey{Owner: owner, Repo: repo, SHA: sha, Context: status.GetContext()}
+	value := PostedStatus{State: status.GetState(), Description: status.GetDescription(), TargetURL: status.GetTargetURL()}
+
+	if reason, isSet := ec.statusIsSet(key, value); isSet {
+		zerolog.Ctx(ctx).Info().
+			Str("status_context", key.Context).
+			Str(LogKeyGitHubSHA, sha).
+			Str("status_state", value.State).
+			Msgf("Skipping status update because %s", reason)
+		return nil
+	}
+
+	if err := PostStatus(ctx, ec.Client, owner, repo, sha, status); err != nil {
+		return err
+	}
+	ec.PostedStatuses.Set(key, value)
+	return nil
+}
+
+func (ec *EvalContext) statusIsSet(key PostedStatusKey, value PostedStatus) (string, bool) {
+	if r, ok := ec.PullContext.(fetchedStatusReader); ok {
+		if state, description, fetched := r.FetchedStatus(key.Context); fetched {
+			if state != value.State || description != value.Description {
+				return "", false
+			}
+			return "the commit already has this status", true
+		}
+	}
+
+	if !ec.canSkipFromMemory(value) {
+		return "", false
+	}
+	if posted, ok := ec.PostedStatuses.Get(key); ok && posted == value {
+		return "policy-bot already set this success status", true
+	}
+	return "", false
+}
+
+func (ec *EvalContext) canSkipFromMemory(value PostedStatus) bool {
+	if ec.trigger != common.TriggerStatus || value.State != "success" {
+		return false
+	}
+	r, ok := ec.PullContext.(fetchedWorkflowRunsReader)
+	return !ok || !r.FetchedWorkflowRuns()
 }
