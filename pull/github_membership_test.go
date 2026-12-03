@@ -26,8 +26,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// countingTransport answers every request with a fixed status code and
-// counts the requests per URL path.
 type countingTransport struct {
 	mu     sync.Mutex
 	status int

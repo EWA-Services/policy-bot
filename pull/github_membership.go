@@ -29,9 +29,7 @@ type GitHubMembershipContext struct {
 	membership  map[string]bool
 	orgMembers  map[string][]string
 	teamMembers map[string][]string
-
-	// nonMembers is shared across evaluations and may be nil
-	nonMembers *NonMemberCache
+	nonMembers  *NonMemberCache
 }
 
 func NewGitHubMembershipContext(ctx context.Context, client *github.Client, nonMembers *NonMemberCache) *GitHubMembershipContext {
