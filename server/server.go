@@ -52,6 +52,9 @@ const (
 	DefaultPushedAtCacheSize     = 100_000
 	DefaultPolicyConfigTTL       = 5 * time.Minute
 	DefaultPolicyConfigCacheSize = 50 * datasize.MB
+
+	DefaultNonMemberCacheTTL  = 10 * time.Minute
+	DefaultNonMemberCacheSize = 10_000
 )
 
 type Server struct {
@@ -151,6 +154,11 @@ func New(c *Config) (*Server, error) {
 		return nil, errors.Wrap(err, "failed to initialize global cache")
 	}
 
+	nonMemberCache, err := pull.NewNonMemberCache(DefaultNonMemberCacheSize, DefaultNonMemberCacheTTL)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to initialize non-member cache")
+	}
+
 	seenPolicyCache := handler.NewSeenPolicyCache()
 	postedStatusCache, err := handler.NewPostedStatusCache(handler.DefaultPostedStatusCacheSize)
 	if err != nil {
@@ -181,6 +189,7 @@ func New(c *Config) (*Server, error) {
 		BaseConfig:       &c.Server,
 		Installations:    githubapp.NewInstallationsService(appClient),
 		GlobalCache:      globalCache,
+		NonMemberCache:   nonMemberCache,
 		ReviewerRequests: handler.NewReviewerRequestCoordinator(),
 		PostedStatuses:   postedStatusCache,
 

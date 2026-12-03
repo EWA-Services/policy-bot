@@ -29,12 +29,14 @@ type GitHubMembershipContext struct {
 	membership  map[string]bool
 	orgMembers  map[string][]string
 	teamMembers map[string][]string
+	nonMembers  *NonMemberCache
 }
 
-func NewGitHubMembershipContext(ctx context.Context, client *github.Client) *GitHubMembershipContext {
+func NewGitHubMembershipContext(ctx context.Context, client *github.Client, nonMembers *NonMemberCache) *GitHubMembershipContext {
 	return &GitHubMembershipContext{
 		ctx:         ctx,
 		client:      client,
+		nonMembers:  nonMembers,
 		membership:  make(map[string]bool),
 		orgMembers:  make(map[string][]string),
 		teamMembers: make(map[string][]string),
@@ -78,11 +80,20 @@ func (mc *GitHubMembershipContext) IsTeamMember(team, user string) (bool, error)
 }
 
 func (mc *GitHubMembershipContext) IsOrgMember(org, user string) (bool, error) {
+	// GitHub App bot accounts cannot be organization members
+	if strings.HasSuffix(user, "[bot]") {
+		return false, nil
+	}
+
 	key := membershipKey(org, user)
 
 	isMember, ok := mc.membership[key]
 	if ok {
 		return isMember, nil
+	}
+
+	if mc.nonMembers.IsNonMember(org, user) {
+		return false, nil
 	}
 
 	isMember, _, err := mc.client.Organizations.IsMember(mc.ctx, org, user)
@@ -91,6 +102,9 @@ func (mc *GitHubMembershipContext) IsOrgMember(org, user string) (bool, error) {
 	}
 
 	mc.membership[key] = isMember
+	if !isMember {
+		mc.nonMembers.SetNonMember(org, user)
+	}
 	return isMember, nil
 }
 

@@ -931,7 +931,7 @@ func makeContext(t *testing.T, rp *ResponsePlayer, pr *github.PullRequest, gc Gl
 	require.NoError(t, err, "failed to create github client")
 	v4client := githubv4.NewClient(&http.Client{Transport: rp})
 
-	mbrCtx := NewGitHubMembershipContext(ctx, client)
+	mbrCtx := NewGitHubMembershipContext(ctx, client, nil)
 	if pr == nil {
 		pr = defaultTestPR()
 	}
