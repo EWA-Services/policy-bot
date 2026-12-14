@@ -17,6 +17,7 @@ package pull
 import (
 	"context"
 
+	"github.com/google/go-github/v92/github"
 	"github.com/pkg/errors"
 	"github.com/rs/zerolog"
 	"github.com/shurcooL/githubv4"
@@ -29,7 +30,9 @@ type v4StackParentPullRequest struct {
 	IsCrossRepository bool
 }
 
-func resolveChainBase(ctx context.Context, client *githubv4.Client, owner, repo string, pr *v4PullRequest) string {
+type branchProtectionLookup func(ctx context.Context, branch string) (bool, error)
+
+func resolveChainBase(ctx context.Context, client *githubv4.Client, isProtected branchProtectionLookup, owner, repo string, pr *v4PullRequest) string {
 	directBase := pr.BaseRefName
 	defaultBranch := pr.BaseRepository.DefaultBranchRef.Name
 	if pr.Stack != nil || directBase == defaultBranch {
@@ -54,6 +57,15 @@ func resolveChainBase(ctx context.Context, client *githubv4.Client, owner, repo 
 		}
 		visited[branch] = true
 
+		protected, err := isProtected(ctx, branch)
+		if err != nil {
+			logger.Warn().Err(err).Str("branch", branch).Msg("Failed to load branch protection, using the direct base branch")
+			return directBase
+		}
+		if protected {
+			return branch
+		}
+
 		parents, err := openStackParentPullRequests(ctx, client, owner, repo, branch)
 		if err != nil {
 			logger.Warn().Err(err).Str("branch", branch).Msg("Failed to load branch chain stack, using the direct base branch")
@@ -61,7 +73,7 @@ func resolveChainBase(ctx context.Context, client *githubv4.Client, owner, repo 
 		}
 		switch len(parents) {
 		case 0:
-			return branch
+			return directBase
 		case 1:
 			branch = parents[0].BaseRefName
 		default:
@@ -70,6 +82,16 @@ func resolveChainBase(ctx context.Context, client *githubv4.Client, owner, repo 
 		}
 	}
 	return branch
+}
+
+func restBranchProtectionLookup(client *github.Client, owner, repo string) branchProtectionLookup {
+	return func(ctx context.Context, branch string) (bool, error) {
+		b, _, err := client.Repositories.GetBranch(ctx, owner, repo, branch, 0)
+		if err != nil {
+			return false, errors.Wrapf(err, "failed to load branch %q", branch)
+		}
+		return b.GetProtected(), nil
+	}
 }
 
 func openStackParentPullRequests(ctx context.Context, client *githubv4.Client, owner, repo, headBranch string) ([]v4StackParentPullRequest, error) {

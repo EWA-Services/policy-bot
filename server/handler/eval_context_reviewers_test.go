@@ -449,9 +449,13 @@ func (c *branchChainContext) Branches() (string, string) {
 func newBranchChainGitHubContext(t *testing.T) pull.Context {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && r.URL.Path == "/repos/EWA-Services/FINN-Landing-App/branches/codex/feat/fe-2748-rates" {
+			_, _ = w.Write([]byte(`{"name":"codex/feat/fe-2748-rates","protected":false}`))
+			return
+		}
 		var body struct{ Query string }
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
-		w.Header().Set("Content-Type", "application/json")
 		if strings.Contains(body.Query, "pullRequests(") {
 			_, _ = w.Write([]byte(`{"data":{"repository":{"pullRequests":{"nodes":[{"baseRefName":"main","isCrossRepository":false}]}}}}`))
 			return
@@ -466,7 +470,11 @@ func newBranchChainGitHubContext(t *testing.T) pull.Context {
 	}))
 	t.Cleanup(server.Close)
 
-	prctx, err := pull.NewGitHubContext(context.Background(), nil, nil, nil,
+	baseURL := server.URL + "/"
+	client, err := github.NewClient(github.WithHTTPClient(server.Client()), github.WithURLs(&baseURL, nil))
+	require.NoError(t, err)
+
+	prctx, err := pull.NewGitHubContext(context.Background(), nil, nil, client,
 		githubv4.NewEnterpriseClient(server.URL, server.Client()),
 		pull.Locator{Owner: "EWA-Services", Repo: "FINN-Landing-App", Number: 53})
 	require.NoError(t, err)

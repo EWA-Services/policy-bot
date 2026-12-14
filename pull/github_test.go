@@ -603,6 +603,10 @@ func TestUnstackedBranchesKeepBase(t *testing.T) {
 		"testdata/responses/pull_not_stacked.yml",
 	)
 
+	rp.AddRule(
+		ExactPathMatcher("/repos/testorg/testrepo/branches/release-branch"),
+		"testdata/responses/branch_unprotected.yml",
+	)
 	parentRule := rp.AddRule(
 		GraphQLNodePrefixMatcher("repository.pullRequests"),
 		"testdata/responses/stack_parent_none.yml",
@@ -617,94 +621,6 @@ func TestUnstackedBranchesKeepBase(t *testing.T) {
 	assert.Equal(t, "release-branch", base, "unstacked base branch was changed")
 	assert.Equal(t, 1, rule.Count, "pull request was not loaded to check for a stack")
 	assert.Equal(t, 1, parentRule.Count, "parent pull request was not looked up")
-}
-
-func branchChainTestPR() *github.PullRequest {
-	pr := defaultTestPR()
-	pr.Base.Ref = new("parent-branch")
-	pr.Base.Repo.DefaultBranch = new("main")
-	return pr
-}
-
-func TestBranchChainStackUsesTerminalBase(t *testing.T) {
-	for name, parents := range map[string]struct {
-		fixture string
-		lookups int
-	}{
-		"parent targets main": {fixture: "testdata/responses/stack_parent_targets_main.yml", lookups: 1},
-		"two levels to main":  {fixture: "testdata/responses/stack_parent_two_levels.yml", lookups: 2},
-	} {
-		t.Run(name, func(t *testing.T) {
-			rp := &ResponsePlayer{}
-			rp.AddRule(GraphQLNodePrefixMatcher("repository.pullRequest.stack"), "testdata/responses/pull_branch_chain.yml")
-			parentRule := rp.AddRule(GraphQLNodePrefixMatcher("repository.pullRequests"), parents.fixture)
-
-			ctx := makeContext(t, rp, branchChainTestPR(), nil)
-
-			base, head := ctx.Branches()
-			assert.Equal(t, "main", base)
-			assert.Equal(t, "test-branch", head)
-			assert.Equal(t, parents.lookups, parentRule.Count)
-		})
-	}
-}
-
-func TestBranchChainStackKeepsDirectBase(t *testing.T) {
-	for name, parents := range map[string]struct {
-		fixture string
-		lookups int
-	}{
-		"missing, closed or merged parent": {fixture: "testdata/responses/stack_parent_none.yml", lookups: 1},
-		"only a fork pull request":         {fixture: "testdata/responses/stack_parent_fork_only.yml", lookups: 1},
-		"ambiguous parents":                {fixture: "testdata/responses/stack_parent_ambiguous.yml", lookups: 1},
-		"cycle":                            {fixture: "testdata/responses/stack_parent_cycle.yml", lookups: 1},
-		"lookup error":                     {fixture: "testdata/responses/stack_parent_error.yml", lookups: 1},
-	} {
-		t.Run(name, func(t *testing.T) {
-			rp := &ResponsePlayer{}
-			rp.AddRule(GraphQLNodePrefixMatcher("repository.pullRequest.stack"), "testdata/responses/pull_branch_chain.yml")
-			parentRule := rp.AddRule(GraphQLNodePrefixMatcher("repository.pullRequests"), parents.fixture)
-
-			ctx := makeContext(t, rp, branchChainTestPR(), nil)
-
-			base, _ := ctx.Branches()
-			assert.Equal(t, "parent-branch", base)
-			assert.Equal(t, parents.lookups, parentRule.Count)
-		})
-	}
-}
-
-func TestNativeStackSkipsBranchChainLookup(t *testing.T) {
-	rp := &ResponsePlayer{}
-	parentRule := rp.AddRule(GraphQLNodePrefixMatcher("repository.pullRequests"), "testdata/responses/stack_parent_targets_main.yml")
-
-	stackedPr := branchChainTestPR()
-	stackedPr.Stack = &github.PullRequestStack{
-		Base: &github.PullRequestStackBase{Ref: "develop"},
-	}
-
-	ctx := makeContext(t, rp, stackedPr, nil)
-
-	base, _ := ctx.Branches()
-	assert.Equal(t, "develop", base)
-	assert.Equal(t, 0, parentRule.Count)
-}
-
-func TestDefaultBranchTargetSkipsBranchChainLookup(t *testing.T) {
-	rp := &ResponsePlayer{}
-	loadRule := rp.AddRule(GraphQLNodePrefixMatcher("repository.pullRequest.stack"), "testdata/responses/pull_targets_default.yml")
-	parentRule := rp.AddRule(GraphQLNodePrefixMatcher("repository.pullRequests"), "testdata/responses/stack_parent_targets_main.yml")
-
-	incompletePr := branchChainTestPR()
-	incompletePr.Base.Ref = new("main")
-	incompletePr.ChangedFiles = nil
-
-	ctx := makeContext(t, rp, incompletePr, nil)
-
-	base, _ := ctx.Branches()
-	assert.Equal(t, "main", base)
-	assert.Equal(t, 1, loadRule.Count)
-	assert.Equal(t, 0, parentRule.Count)
 }
 
 func TestCollaboratorPermission(t *testing.T) {

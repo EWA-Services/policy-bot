@@ -84,9 +84,10 @@ type Context interface {
 	HeadSHA() string
 
 	// Branches returns the base and head branch names of this pull request.
-	// For a pull request in a GitHub stack, or one whose base branch is the
-	// head of another open pull request in this repository, base is the
-	// stack's base branch, not the branch the pull request directly targets.
+	// For a pull request in a GitHub stack, or one whose unprotected base
+	// branch starts a chain of open pull requests in this repository that
+	// ends on the default branch or another protected branch, base is that
+	// terminal branch, not the branch the pull request directly targets.
 	// Otherwise, base is the target branch. Branches in this repository have
 	// no prefix, while branches in forks are prefixed with the owner of the
 	// fork and a colon. The base branch will always be unprefixed.
