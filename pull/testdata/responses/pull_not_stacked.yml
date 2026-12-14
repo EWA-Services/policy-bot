@@ -22,7 +22,10 @@
             },
             "baseRefName": "release-branch",
             "baseRepository": {
-              "databaseId": 1234
+              "databaseId": 1234,
+              "defaultBranchRef": {
+                "name": "develop"
+              }
             },
             "stack": null,
             "changedFiles": 1

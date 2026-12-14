@@ -111,6 +111,7 @@ func (loc Locator) toV4(ctx context.Context, client *githubv4.Client) (*v4PullRe
 	v4.HeadRepository.Owner.Login = loc.Value.GetHead().GetRepo().GetOwner().GetLogin()
 	v4.BaseRefName = loc.Value.GetBase().GetRef()
 	v4.BaseRepository.DatabaseID = loc.Value.GetBase().GetRepo().GetID()
+	v4.BaseRepository.DefaultBranchRef.Name = loc.Value.GetBase().GetRepo().GetDefaultBranch()
 	v4.IsDraft = loc.Value.GetDraft()
 	v4.ChangedFiles = loc.Value.GetChangedFiles()
 	if stackBase := loc.Value.GetStack().GetBase().GetRef(); stackBase != "" {
@@ -171,6 +172,9 @@ func NewGitHubContext(
 	pr, err := loc.toV4(ctx, v4client)
 	if err != nil {
 		return nil, err
+	}
+	if base := resolveChainBase(ctx, v4client, loc.Owner, loc.Repo, pr); base != pr.BaseRefName {
+		pr.Stack = &v4PullRequestStack{BaseRefName: base}
 	}
 
 	return &GitHubContext{
@@ -300,8 +304,9 @@ func (ghc *GitHubContext) IsDraft() bool {
 }
 
 // Branches returns the names of the base and head branch. For a pull request
-// in a GitHub stack, the base is the stack's base branch rather than the
-// branch the pull request directly targets. If the head branch is from
+// in a GitHub stack, or one whose base branch is the head of another open pull
+// request in this repository, the base is the stack's base branch rather than
+// the branch the pull request directly targets. If the head branch is from
 // another repository (it is a fork) then the branch name is
 // `owner:branchName`.
 func (ghc *GitHubContext) Branches() (base string, head string) {
@@ -1209,7 +1214,10 @@ type v4PullRequest struct {
 
 	BaseRefName    string
 	BaseRepository struct {
-		DatabaseID int64
+		DatabaseID       int64
+		DefaultBranchRef struct {
+			Name string
+		}
 	}
 
 	Stack *v4PullRequestStack

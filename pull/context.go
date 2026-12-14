@@ -84,11 +84,12 @@ type Context interface {
 	HeadSHA() string
 
 	// Branches returns the base and head branch names of this pull request.
-	// For a pull request in a GitHub stack, base is the stack's base branch,
-	// not the branch the pull request directly targets. Otherwise, base is the
-	// target branch. Branches in this repository have no prefix, while
-	// branches in forks are prefixed with the owner of the fork and a colon.
-	// The base branch will always be unprefixed.
+	// For a pull request in a GitHub stack, or one whose base branch is the
+	// head of another open pull request in this repository, base is the
+	// stack's base branch, not the branch the pull request directly targets.
+	// Otherwise, base is the target branch. Branches in this repository have
+	// no prefix, while branches in forks are prefixed with the owner of the
+	// fork and a colon. The base branch will always be unprefixed.
 	Branches() (base string, head string)
 
 	// ChangedFiles returns the files that were changed in this pull request.
