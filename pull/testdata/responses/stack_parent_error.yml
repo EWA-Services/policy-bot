@@ -1,0 +1,3 @@
+- status: 502
+  body: |
+    {"message": "Bad Gateway"}

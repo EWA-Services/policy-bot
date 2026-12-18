@@ -603,6 +603,15 @@ func TestUnstackedBranchesKeepBase(t *testing.T) {
 		"testdata/responses/pull_not_stacked.yml",
 	)
 
+	rp.AddRule(
+		ExactPathMatcher("/repos/testorg/testrepo/branches/release-branch"),
+		"testdata/responses/branch_unprotected.yml",
+	)
+	parentRule := rp.AddRule(
+		GraphQLNodePrefixMatcher("repository.pullRequests"),
+		"testdata/responses/stack_parent_none.yml",
+	)
+
 	unstackedPr := defaultTestPR()
 	unstackedPr.Base.Ref = new("release-branch")
 
@@ -611,6 +620,7 @@ func TestUnstackedBranchesKeepBase(t *testing.T) {
 	base, _ := ctx.Branches()
 	assert.Equal(t, "release-branch", base, "unstacked base branch was changed")
 	assert.Equal(t, 1, rule.Count, "pull request was not loaded to check for a stack")
+	assert.Equal(t, 1, parentRule.Count, "parent pull request was not looked up")
 }
 
 func TestCollaboratorPermission(t *testing.T) {

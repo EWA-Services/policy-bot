@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -30,6 +31,7 @@ import (
 	"github.com/palantir/policy-bot/policy/reviewer"
 	"github.com/palantir/policy-bot/pull"
 	"github.com/palantir/policy-bot/pull/pulltest"
+	"github.com/shurcooL/githubv4"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -388,6 +390,95 @@ func TestEvaluateRequestsReviewerWhenPullRequestJoinsStack(t *testing.T) {
 	require.NotNil(t, ec.Status)
 	assert.Equal(t, "pending", ec.Status.GetState())
 	assert.Equal(t, []string{landingSeededPick}, requestedUsers(requests.all()))
+}
+
+func TestEvaluateRequestsOneReviewerOnBranchChainStack(t *testing.T) {
+	prctx := &branchChainContext{
+		reviewerBlockerContext: newLandingContext(
+			reviewerBlockerResult{},
+			reviewerBlockerResult{blockers: userBlockers(landingSeededPick), requestedByApp: []string{landingSeededPick}},
+		),
+		branches: newBranchChainGitHubContext(t),
+	}
+	prctx.LatestStatusesValue = map[string]string{"finn-ai-coder / review": "success"}
+	client, requests := newReviewerRequestClient(t, http.StatusCreated)
+
+	for range 2 {
+		ec := newLandingEvalContext(t, client, prctx.reviewerBlockerContext)
+		ec.PullContext = prctx
+		ec.Config.Config = parseConfig(t, aiThenHumanPolicy)
+		require.NoError(t, ec.Evaluate(context.Background(), common.TriggerStatus))
+		require.NotNil(t, ec.Status)
+		assert.Equal(t, "policy-bot: main", ec.Status.GetContext())
+		assert.Equal(t, "pending", ec.Status.GetState())
+	}
+	assert.Equal(t, []string{landingSeededPick}, requestedUsers(requests.all()))
+}
+
+const aiThenHumanPolicy = `
+policy:
+  approval:
+    - frontend approver approval
+approval_rules:
+  - name: frontend approver approval
+    if:
+      targets_branch:
+        pattern: ^(main|master|develop|prod)$
+      has_status:
+        conclusions: [success]
+        statuses: [finn-ai-coder / review]
+    options:
+      request_review:
+        enabled: true
+        mode: random-users
+        count: 1
+    requires:
+      count: 1
+      users: [jai, poom, maksimb-finn, AymenSakouhi, avinashv-finn]
+`
+
+type branchChainContext struct {
+	*reviewerBlockerContext
+	branches pull.Context
+}
+
+func (c *branchChainContext) Branches() (string, string) {
+	return c.branches.Branches()
+}
+
+func newBranchChainGitHubContext(t *testing.T) pull.Context {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && r.URL.Path == "/repos/EWA-Services/FINN-Landing-App/branches/codex/feat/fe-2748-rates" {
+			_, _ = w.Write([]byte(`{"name":"codex/feat/fe-2748-rates","protected":false}`))
+			return
+		}
+		var body struct{ Query string }
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		if strings.Contains(body.Query, "pullRequests(") {
+			_, _ = w.Write([]byte(`{"data":{"repository":{"pullRequests":{"nodes":[{"baseRefName":"main","isCrossRepository":false}]}}}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":{"repository":{"pullRequest":{
+			"author":{"login":"maksimb-finn"},"title":"stacked","createdAt":"2026-11-27T10:04:13Z","state":"OPEN",
+			"isCrossRepository":false,"isDraft":false,"headRefOid":"52e874d","headRefName":"reviewed-tables-from-30",
+			"headRepository":{"name":"FINN-Landing-App","owner":{"login":"EWA-Services"}},
+			"baseRefName":"codex/feat/fe-2748-rates",
+			"baseRepository":{"databaseId":1,"defaultBranchRef":{"name":"main"}},
+			"stack":null,"changedFiles":1}}}}`))
+	}))
+	t.Cleanup(server.Close)
+
+	baseURL := server.URL + "/"
+	client, err := github.NewClient(github.WithHTTPClient(server.Client()), github.WithURLs(&baseURL, nil))
+	require.NoError(t, err)
+
+	prctx, err := pull.NewGitHubContext(context.Background(), nil, nil, client,
+		githubv4.NewEnterpriseClient(server.URL, server.Client()),
+		pull.Locator{Owner: "EWA-Services", Repo: "FINN-Landing-App", Number: 53})
+	require.NoError(t, err)
+	return prctx
 }
 
 const landingPolicy = `
