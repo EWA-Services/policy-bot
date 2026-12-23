@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   Verify:
-    runs-on: finn-runners
+    runs-on: ubuntu-latest
 
     env:
       GOPATH: /home/runner/go
@@ -49,7 +49,7 @@ jobs:
         run: ./godelw verify --apply=false
 
   Dist:
-    runs-on: finn-runners
+    runs-on: ubuntu-latest
     permissions:
       contents: write
 
@@ -134,7 +134,7 @@ jobs:
             --token="${{ secrets.GITHUB_TOKEN }}"
 
   ci-all:
-    runs-on: finn-runners
+    runs-on: ubuntu-latest
     if: ${{ !cancelled() }}
     needs:
       - Verify
