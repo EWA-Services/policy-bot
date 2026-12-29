@@ -22,7 +22,10 @@
             },
             "baseRefName": "parent-branch",
             "baseRepository": {
-              "databaseId": 1234
+              "databaseId": 1234,
+              "defaultBranchRef": {
+                "name": "develop"
+              }
             },
             "stack": {
               "baseRefName": "develop"

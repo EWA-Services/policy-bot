@@ -1,0 +1,19 @@
+- status: 200
+  body: |
+    {
+      "data": {
+        "repository": {
+          "pullRequests": {
+            "nodes": [
+              {
+                "baseRefName": "middle-branch",
+                "isCrossRepository": false
+              }
+            ]
+          }
+        }
+      }
+    }
+- status: 502
+  body: |
+    {"message": "Bad Gateway"}

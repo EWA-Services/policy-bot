@@ -1,0 +1,20 @@
+- status: 200
+  body: |
+    {
+      "data": {
+        "repository": {
+          "pullRequests": {
+            "nodes": [
+              {
+                "baseRefName": "main",
+                "isCrossRepository": false
+              },
+              {
+                "baseRefName": "develop",
+                "isCrossRepository": false
+              }
+            ]
+          }
+        }
+      }
+    }
