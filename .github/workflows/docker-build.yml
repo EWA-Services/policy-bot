@@ -12,10 +12,13 @@ on:
 
   workflow_dispatch: {}
 
+permissions:
+  contents: read
+
 jobs:
   docker:
     name: Build and push Docker image
-    runs-on: finn-runners
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
